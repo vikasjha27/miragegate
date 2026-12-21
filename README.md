@@ -20,6 +20,18 @@ with per-session canary tokens — while sealing a SHA-256 forensic evidence tra
 
 ---
 
+## Live SOC Dashboard Preview
+
+![MirageGate SOC Dashboard — Cross-IP Correlation Graph & Threat Radar](demo/home.png)
+
+*Live SOC dashboard — the interactive Cross-IP Correlation Graph (zoom, pan, click-to-inspect), telemetry factor bar and the Threat Radar with quick-filter pills. Suppressed red-team drill actors wear a 🔇 SUPPRESSED badge.*
+
+![MirageGate Forensic Timeline & Settings](demo/home1.png)
+
+*Forensic slide-over & enterprise settings — Probe → Pause → Pivot timeline with cURL replay export, and the tabbed settings panel (enforcement, detection tuning, SIEM & notifications, red-team suppression).*
+
+---
+
 ## Architecture
 
 ```
