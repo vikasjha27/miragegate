@@ -13,26 +13,7 @@
 </head>
 <body class="bg-slate-950 text-slate-200 min-h-screen">
 
-  <header class="border-b border-slate-800 bg-slate-900/70 backdrop-blur sticky top-0 z-10">
-    <div class="max-w-7xl mx-auto px-6 py-3.5 flex items-center justify-between">
-      <div class="flex items-center gap-6">
-        <a href="/" class="flex items-center gap-3">
-          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-fuchsia-600 grid place-items-center font-black text-slate-950">M</div>
-          <div>
-            <div class="text-sm font-semibold tracking-tight leading-none">MirageGate</div>
-            <div class="text-[10px] text-slate-500 leading-none mt-1">cross-IP actor correlation · behavioral scoring</div>
-          </div>
-        </a>
-        <nav class="hidden md:flex items-center gap-1 text-xs">
-          <a href="/" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 transition-colors">Radar</a>
-          <a href="/settings" class="px-3 py-1.5 rounded-lg bg-slate-800/80 text-slate-200 border border-slate-700">Settings</a>
-        </nav>
-      </div>
-      <span class="flex items-center gap-1.5 text-xs text-emerald-400">
-        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> live
-      </span>
-    </div>
-  </header>
+  {{template "navbar" .}}
 
   <main class="max-w-3xl mx-auto px-6 py-8">
     <h1 class="text-xl font-semibold tracking-tight">Detection Settings</h1>

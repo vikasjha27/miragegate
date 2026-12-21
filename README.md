@@ -161,7 +161,7 @@ engineering rules: **[AGENTS.md](AGENTS.md)**.
 | `GET /api/v1/actors/{id}` | Forensic slide-over: Probe→Pause→Pivot timeline, latency deltas, mutation diffs |
 | `POST /api/v1/actors/{id}/action` | Manual override: `block` \| `honeypot` \| `clear` |
 | `GET /api/v1/actors/{id}/bundle` | Download SHA-256 sealed evidence bundle |
-| `GET\|POST /api/v1/settings` | Live config persisted to SQLite |
+| `GET\|POST /api/v1/settings` | Live config persisted to SQLite — saving mode/threshold instantly re-evaluates actors + regenerates the enforcement map |
 | `POST /api/v1/honeypot-events` | Honeypot telemetry/canary ingestion (`X-Mirage-Secret`) |
 | `GET /api/v1/export/stix/{actor_id}` | STIX 2.1 IOC bundle |
 | `GET /exports/miragegate_actors.map` | Generated Nginx/Caddy enforcement map |

@@ -162,7 +162,7 @@ HTMX/browser requests get HTML fragments; `?format=json` (or
 | `/api/v1/actors/{id}` | GET | Forensic detail: Probe → Pause → Pivot timeline, Δ latency, mutation diffs, bundle + STIX links |
 | `/api/v1/actors/{id}/action` | POST | Manual override: `block` \| `honeypot` \| `clear` (persists + regenerates actor map) |
 | `/api/v1/actors/{id}/bundle` | GET | Download the SHA-256 sealed JSON evidence bundle |
-| `/settings`, `/api/v1/settings` | GET/POST | Live config panel persisted to SQLite (mode, threshold, webhook URL/secret; secret only ever disclosed masked) |
+| `/settings`, `/api/v1/settings` | GET/POST | Live config panel persisted to SQLite (mode, threshold, webhook URL/secret; secret only ever disclosed masked). Saving ACTION_MODE or DETECTION_THRESHOLD immediately re-evaluates all stored actors (`Engine.ApplyPolicy`) and regenerates the actor map — UI toggles take effect without new traffic. Every page shares one embedded navbar partial (`internal/web/assets/navbar.html`) |
 | `/api/v1/honeypot-events` | POST | Honeypot telemetry + canary triggers, authenticated via `X-Mirage-Secret` |
 | `/api/v1/export/stix/{actor_id}` | GET | STIX 2.1 bundle (indicator + ipv4-addr + user-agent + observed-data) |
 

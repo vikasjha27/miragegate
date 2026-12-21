@@ -12,7 +12,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"sort"
 	"strconv"
@@ -232,15 +231,9 @@ func (s *Server) v1ActorAction(w http.ResponseWriter, r *http.Request) {
 
 // ── settings panel ────────────────────────────────────────────────────────
 
-// handleSettingsPage serves the embedded settings panel.
+// handleSettingsPage serves the embedded settings panel (same navbar as /).
 func (s *Server) handleSettingsPage(w http.ResponseWriter, _ *http.Request) {
-	data, err := fs.ReadFile(s.webSub(), "settings.html")
-	if err != nil {
-		http.Error(w, "settings page unavailable", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(data)
+	s.renderPage(w, "settings.html", "settings")
 }
 
 // v1GetSettings returns the current live configuration (webhook secret is
@@ -309,6 +302,20 @@ func (s *Server) v1PostSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Policy changed (action mode and/or threshold): immediately re-evaluate
+	// every stored actor against the new policy and rewrite the exported
+	// Nginx/Caddy map — toggling observe → honeypot in the UI takes effect
+	// without waiting for new traffic. Live correlator sessions are synced
+	// through Corr.SetStatus. Settings are already committed at this point,
+	// so a map failure is surfaced as a response warning, not an error.
+	mapWarning := ""
+	if body.ActionMode != nil || body.DetectionThreshold != nil {
+		syncLive := func(key, status string) { s.Corr.SetStatus(key, status) }
+		if _, err := s.Engine.ApplyPolicy(s.Corr.Threshold(), syncLive); err != nil {
+			mapWarning = "map regeneration failed: " + err.Error()
+		}
+	}
+
 	webhookChanged := false
 	curURL, curSecret := s.Engine.WebhookConfig()
 	if body.WebhookURL != nil {
@@ -329,7 +336,11 @@ func (s *Server) v1PostSettings(w http.ResponseWriter, r *http.Request) {
 		s.Engine.SetWebhook(curURL, curSecret)
 	}
 
-	writeJSON(w, http.StatusOK, s.settingsSnapshot())
+	resp := s.settingsSnapshot()
+	if mapWarning != "" {
+		resp["map_warning"] = mapWarning
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // ── honeypot telemetry ingestion ──────────────────────────────────────────

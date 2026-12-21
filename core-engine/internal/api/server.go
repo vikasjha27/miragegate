@@ -35,6 +35,28 @@ type Server struct {
 	WebFS       fs.FS
 }
 
+// pageData is the render context for full pages (navbar active state).
+type pageData struct{ Active string }
+
+// pageTemplates renders the static pages around the SHARED embedded navbar
+// partial (single source of truth: internal/web/assets/navbar.html), so every
+// page — radar, settings, anything added later — ships the exact same top
+// navigation: Radar / Settings / Actor map + the live status indicator.
+// Note: web.FS() is rooted at the assets directory, so patterns are bare
+// file names.
+var pageTemplates = template.Must(template.New("pages").ParseFS(web.FS(),
+	"navbar.html", "index.html", "settings.html"))
+
+// renderPage executes one embedded page template with the navbar partial.
+func (s *Server) renderPage(w http.ResponseWriter, name, active string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := pageTemplates.ExecuteTemplate(w, name, pageData{Active: active}); err != nil {
+		// Templates are parsed at init and static; an error here means the
+		// response stream broke mid-write.
+		_ = err
+	}
+}
+
 // Routes builds the chi router.
 func (s *Server) Routes() chi.Router {
 	r := chi.NewRouter()
@@ -94,14 +116,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "time": time.Now().UTC()})
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	data, err := fs.ReadFile(s.webSub(), "index.html")
-	if err != nil {
-		http.Error(w, "dashboard unavailable", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(data)
+func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
+	s.renderPage(w, "index.html", "radar")
 }
 
 func (s *Server) serveMap(w http.ResponseWriter, r *http.Request) {

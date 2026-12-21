@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -400,6 +403,153 @@ func TestV1HoneypotEvents(t *testing.T) {
 	}
 	if srv.Corr.CanaryAlerts() != 1 {
 		t.Errorf("canary alerts = %d, want 1", srv.Corr.CanaryAlerts())
+	}
+}
+
+// ── settings → immediate map regeneration ─────────────────────────────────
+
+// TestV1SettingsRegenerateMapImmediately verifies that saving ACTION_MODE in
+// the settings API immediately re-evaluates already-confirmed actors in
+// SQLite and rewrites /exports/miragegate_actors.map — no new traffic needed.
+func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
+	srv, st := newTestServer(t)
+	key := v1Fix(t, srv)
+
+	// Confirm the actor through the honeypot canary (score → 100, confirmed).
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/honeypot-events",
+		strings.NewReader(`{"ip":"203.0.113.10","user_agent":"python-requests/2.31.0","path":"/x","credential_hit":true}`))
+	req.Header.Set("X-Mirage-Secret", "test-canary-token")
+	w := do(req, srv.Routes())
+	if w.Code != http.StatusOK {
+		t.Fatalf("canary status = %d", w.Code)
+	}
+
+	mapPath := filepath.Join(srv.ExportDir, "miragegate_actors.map")
+
+	// Under observe mode the confirmed actor gets an explicit observe entry.
+	readMap := func() string {
+		data, err := os.ReadFile(mapPath)
+		if err != nil {
+			t.Fatalf("read map: %v", err)
+		}
+		return string(data)
+	}
+	if !strings.Contains(readMap(), `"`+key+`" "observe"`) {
+		t.Error("observe-mode map missing confirmed actor entry")
+	}
+
+	// Toggle ACTION_MODE → honeypot. The map must regenerate inside this request.
+	body := bytes.NewReader([]byte(`{"action_mode":"honeypot"}`))
+	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	if w.Code != http.StatusOK {
+		t.Fatalf("settings POST status = %d body=%s", w.Code, w.Body.String())
+	}
+	content := readMap()
+	if !strings.Contains(content, `"`+key+`" "honeypot"`) {
+		t.Errorf("map not regenerated to honeypot immediately:\n%s", content)
+	}
+	if !strings.Contains(content, `"203.0.113.10" "honeypot"`) {
+		t.Error("IP-keyed enforcement map missing honeypot entry")
+	}
+
+	// Cold store AND the live correlator session are both synced.
+	a, ok := st.GetActor(key)
+	if !ok || a.Status != model.StatusHoneypot {
+		t.Errorf("stored status = %+v (ok=%v), want honeypotted", a, ok)
+	}
+	live, ok := srv.Corr.Session(key)
+	if !ok || live.Status != model.StatusHoneypot {
+		t.Errorf("live session status = %+v (ok=%v), want honeypotted", live, ok)
+	}
+
+	// Toggling back to observe updates the map again (and back).
+	body = bytes.NewReader([]byte(`{"action_mode":"observe"}`))
+	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	if w.Code != http.StatusOK {
+		t.Fatalf("toggle-back status = %d", w.Code)
+	}
+	if strings.Contains(readMap(), `"honeypot"`) {
+		t.Error("map still contains honeypot entries after toggling back to observe")
+	}
+	a, _ = st.GetActor(key)
+	if a.Status != model.StatusObserved {
+		t.Errorf("status after toggle-back = %q, want observed", a.Status)
+	}
+
+	// Threshold-only changes also trigger regeneration (no error path).
+	body = bytes.NewReader([]byte(`{"detection_threshold":30}`))
+	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	if w.Code != http.StatusOK {
+		t.Fatalf("threshold POST status = %d", w.Code)
+	}
+	if _, err := os.Stat(mapPath); err != nil {
+		t.Errorf("map missing after threshold change: %v", err)
+	}
+}
+
+// ── shared navbar parity ──────────────────────────────────────────────────
+
+// TestNavbarIdenticalAcrossPages verifies / and /settings render the exact
+// same top navigation (Radar, Settings, Actor map + live indicator); only the
+// active-link highlight class may differ.
+func TestNavbarIdenticalAcrossPages(t *testing.T) {
+	srv, _ := newTestServer(t)
+
+	headerOf := func(path string) string {
+		w := do(httptest.NewRequest(http.MethodGet, path, nil), srv.Routes())
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, w.Code)
+		}
+		body := w.Body.String()
+		i, j := strings.Index(body, "<header"), strings.Index(body, "</header>")
+		if i < 0 || j < 0 {
+			t.Fatalf("%s: page has no <header>", path)
+		}
+		return body[i : j+len("</header>")]
+	}
+
+	radarHeader := headerOf("/")
+	settingsHeader := headerOf("/settings")
+
+	// Every required nav element is present on BOTH pages.
+	for _, marker := range []string{
+		">MirageGate<",
+		">Radar</a>",
+		">Settings</a>",
+		`href="/exports/miragegate_actors.map"`,
+		"live ingestion",
+		`>:8080<`,
+	} {
+		if !strings.Contains(radarHeader, marker) {
+			t.Errorf("radar navbar missing %q", marker)
+		}
+		if !strings.Contains(settingsHeader, marker) {
+			t.Errorf("settings navbar missing %q", marker)
+		}
+	}
+
+	// Structure parity: strip class attributes (the only legitimate difference
+	// is the active highlight) — the remaining markup must be byte-identical.
+	stripClasses := regexp.MustCompile(` class="[^"]*"`)
+	n1 := stripClasses.ReplaceAllString(radarHeader, "")
+	n2 := stripClasses.ReplaceAllString(settingsHeader, "")
+	if n1 != n2 {
+		t.Errorf("navbars differ beyond active-state classes:\n--- /\n%s\n--- /settings\n%s", n1, n2)
+	}
+
+	// Active state is correct per page.
+	activeCls := `px-3 py-1.5 rounded-lg bg-slate-800/80`
+	if !strings.Contains(radarHeader, `href="/" class="`+activeCls) {
+		t.Error("Radar link not marked active on /")
+	}
+	if !strings.Contains(radarHeader, `href="/settings" class="px-3 py-1.5 rounded-lg text-slate-400`) {
+		t.Error("Settings link not inactive on /")
+	}
+	if !strings.Contains(settingsHeader, `href="/settings" class="`+activeCls) {
+		t.Error("Settings link not marked active on /settings")
+	}
+	if !strings.Contains(settingsHeader, `href="/" class="px-3 py-1.5 rounded-lg text-slate-400`) {
+		t.Error("Radar link not inactive on /settings")
 	}
 }
 

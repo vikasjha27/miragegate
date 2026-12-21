@@ -105,6 +105,68 @@ func (e *Engine) Webhook() *Webhook {
 	return e.webhook
 }
 
+// ApplyPolicy re-evaluates every persisted actor against the current mode and
+// the given detection threshold, then regenerates the actor map immediately.
+//
+// Actors at/above the threshold (or canary-confirmed) receive the status
+// matching the active mode (block → blocked, honeypot → honeypotted, observe →
+// observed). Actors below the threshold keep their status, so manual overrides
+// on quiet actors are never silently reverted. syncStatus, if non-nil, is
+// called for every actor whose status changed (keeps live correlator sessions
+// in sync). Returns the number of actors updated.
+//
+// This is what makes toggling observe → honeypot in the settings UI take
+// effect on the exported Nginx/Caddy map instantly, without new traffic.
+func (e *Engine) ApplyPolicy(threshold int, syncStatus func(actorKey, status string)) (int, error) {
+	e.mu.Lock()
+	mode := e.mode
+	e.mu.Unlock()
+
+	if e.store == nil {
+		return 0, nil
+	}
+	actors, err := e.store.ListActors()
+	if err != nil {
+		return 0, fmt.Errorf("reactor: list actors: %w", err)
+	}
+
+	updated := 0
+	for i := range actors {
+		a := actors[i]
+		if !a.Confirmed && a.Score < threshold {
+			continue // quiet actors keep their status
+		}
+		var status string
+		switch mode {
+		case ModeBlock:
+			status = model.StatusBlocked
+		case ModeHoneypot:
+			status = model.StatusHoneypot
+		default:
+			status = model.StatusObserved
+		}
+		if a.Status != status {
+			a.Status = status
+			_ = e.store.UpsertActor(&a)
+			updated++
+			if syncStatus != nil {
+				syncStatus(a.Key, status)
+			}
+		}
+	}
+
+	fresh, err := e.store.ListActors()
+	if err != nil {
+		return updated, fmt.Errorf("reactor: reload actors: %w", err)
+	}
+	if err := e.mapWriter.Write(fresh); err != nil {
+		return updated, fmt.Errorf("reactor: map write: %w", err)
+	}
+	e.logf("reactor: policy applied (mode=%s threshold=%d) — %d actor(s) updated, map regenerated",
+		mode, threshold, updated)
+	return updated, nil
+}
+
 // ApplyManualAction forces an actor's status (block | honeypot | clear),
 // persists it to the cold store, and regenerates the Nginx/Caddy actor map.
 // "clear" reverts the actor to passive observation. It returns the status

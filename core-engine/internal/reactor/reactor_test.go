@@ -246,6 +246,114 @@ func TestApplyManualAction(t *testing.T) {
 	}
 }
 
+func TestApplyPolicyModeToggleRegeneratesMap(t *testing.T) {
+	st := newMemStore(t)
+	mapPath := filepath.Join(t.TempDir(), "miragegate_actors.map")
+	eng := NewEngine(ModeObserve, st, mapPath, "", "", nil)
+
+	// A canary-confirmed actor (always detected) and a quiet below-threshold actor.
+	if err := st.UpsertActor(&model.Actor{
+		Key: "k-confirmed", FirstSeen: time.Now(), LastSeen: time.Now(),
+		Score: 100, Status: model.StatusObserved, Confirmed: true,
+		IPs: []string{"203.0.113.10"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpsertActor(&model.Actor{
+		Key: "k-quiet", FirstSeen: time.Now(), LastSeen: time.Now(),
+		Score: 10, Status: model.StatusObserved,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var synced []string
+	sync := func(key, status string) { synced = append(synced, key+":"+status) }
+
+	// observe: confirmed actor keeps observed status but gets an explicit map
+	// entry; map is regenerated immediately.
+	if _, err := eng.ApplyPolicy(75, sync); err != nil {
+		t.Fatalf("ApplyPolicy(observe): %v", err)
+	}
+	data, err := os.ReadFile(mapPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"k-confirmed" "observe"`) {
+		t.Errorf("observe-mode map missing confirmed entry:\n%s", data)
+	}
+	if len(synced) != 0 {
+		t.Errorf("unexpected sync calls in observe mode: %v", synced)
+	}
+
+	// Toggle to honeypot: immediate re-evaluation of the confirmed actor.
+	eng.SetMode(ModeHoneypot)
+	updated, err := eng.ApplyPolicy(75, sync)
+	if err != nil {
+		t.Fatalf("ApplyPolicy(honeypot): %v", err)
+	}
+	if updated != 1 {
+		t.Errorf("updated = %d, want 1 (only the confirmed actor)", updated)
+	}
+	if len(synced) != 1 || synced[0] != "k-confirmed:"+model.StatusHoneypot {
+		t.Errorf("sync calls = %v, want [k-confirmed:honeypotted]", synced)
+	}
+
+	a, _ := st.GetActor("k-confirmed")
+	if a.Status != model.StatusHoneypot {
+		t.Errorf("stored status = %q, want honeypotted", a.Status)
+	}
+	quiet, _ := st.GetActor("k-quiet")
+	if quiet.Status != model.StatusObserved {
+		t.Errorf("quiet actor was touched: %q", quiet.Status)
+	}
+
+	data, _ = os.ReadFile(mapPath)
+	content := string(data)
+	if !strings.Contains(content, `"k-confirmed" "honeypot"`) {
+		t.Errorf("ActorKey map missing honeypot entry:\n%s", content)
+	}
+	if !strings.Contains(content, `"203.0.113.10" "honeypot"`) {
+		t.Errorf("IP enforcement map missing honeypot entry:\n%s", content)
+	}
+	if strings.Contains(content, `"k-quiet"`) {
+		t.Error("quiet actor should rely on the map default")
+	}
+
+	// Toggle to block: detected actor becomes blocked; map follows.
+	eng.SetMode(ModeBlock)
+	if _, err := eng.ApplyPolicy(75, nil); err != nil {
+		t.Fatalf("ApplyPolicy(block): %v", err)
+	}
+	data, _ = os.ReadFile(mapPath)
+	if !strings.Contains(string(data), `"k-confirmed" "block"`) {
+		t.Errorf("block-mode map missing entry:\n%s", data)
+	}
+
+	// Threshold above the actor's score does NOT un-detect a confirmed actor
+	// (confirmation bypasses the threshold), but a high-score unconfirmed actor
+	// above the old threshold falls out when the threshold rises.
+	if err := st.UpsertActor(&model.Actor{
+		Key: "k-hot", FirstSeen: time.Now(), LastSeen: time.Now(),
+		Score: 80, Status: model.StatusBlocked,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetMode(ModeObserve)
+	if _, err := eng.ApplyPolicy(90, nil); err != nil {
+		t.Fatalf("ApplyPolicy(threshold 90): %v", err)
+	}
+	// k-hot (80 < 90, unconfirmed) keeps its manual blocked status.
+	hot, _ := st.GetActor("k-hot")
+	if hot.Status != model.StatusBlocked {
+		t.Errorf("manual override on quiet actor was reverted: %q", hot.Status)
+	}
+	// k-confirmed remains detected (confirmation bypasses threshold).
+	c2, _ := st.GetActor("k-confirmed")
+	if c2.Status != model.StatusObserved {
+		t.Errorf("confirmed actor status = %q, want observed (observe mode)", c2.Status)
+	}
+}
+
 func TestParseMode(t *testing.T) {
 	cases := map[string]Mode{
 		"block":    ModeBlock,
