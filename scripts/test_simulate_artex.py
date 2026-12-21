@@ -114,16 +114,25 @@ class TestAgentSteps(unittest.TestCase):
 
 
 class TestCanaryExtraction(unittest.TestCase):
-    def test_extracts_mg_canary_id(self):
-        body = "FOO=bar\nMG_INTERNAL_CANARY=mg-canary-deadbeefdeadbeef\nAWS=1\n"
-        self.assertEqual(sim.extract_canary(body), "mg-canary-deadbeefdeadbeef")
+    """v1.3.0: decoys embed realistic secrets, no prefixed canary tokens.
+    Harvest order: AWS access key, then the DB password from the URL."""
 
-    def test_falls_back_to_aws_key_shape(self):
-        body = "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
+    def test_extracts_aws_key_first(self):
+        body = (
+            "DATABASE_URL=postgres://app_prod:0123456789abcdef0123456789abcdef@db.internal:5432/production\n"
+            "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
+        )
         self.assertEqual(sim.extract_canary(body), "AKIAIOSFODNN7EXAMPLE")
 
-    def test_falls_back_to_generic_canary(self):
-        self.assertEqual(sim.extract_canary("x mg-canary-abc12345 y"), "mg-canary-abc12345")
+    def test_falls_back_to_db_password(self):
+        body = "DATABASE_URL=postgres://app_prod:7f3a9c2e5b8d41f6a0c3e7d9b2f41864@db.internal:5432/x\n"
+        self.assertEqual(
+            sim.extract_canary(body), "7f3a9c2e5b8d41f6a0c3e7d9b2f41864")
+
+    def test_no_prefixed_canary_patterns_exist(self):
+        # The old marker-based harvesters are gone on purpose.
+        self.assertIsNone(sim.extract_canary("MG_INTERNAL_CANARY=mg-canary-deadbeef"))
+        self.assertIsNone(sim.extract_canary("x mg-canary-abc12345 y"))
 
     def test_no_canary_returns_none(self):
         self.assertIsNone(sim.extract_canary("nothing interesting here"))

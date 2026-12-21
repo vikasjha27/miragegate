@@ -50,10 +50,11 @@ func v1Fix(t *testing.T, srv *Server) string {
 
 func TestV1StatsHTMXAndJSON(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	v1Fix(t, srv)
 
 	// HTMX request → HTML fragment.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+	req := withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil), cookie)
 	req.Header.Set("HX-Request", "true")
 	req.Header.Set("Accept", "text/html")
 	w := do(req, srv.Routes())
@@ -69,7 +70,7 @@ func TestV1StatsHTMXAndJSON(t *testing.T) {
 	}
 
 	// JSON mode.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/stats?format=json", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/stats?format=json", nil), cookie), srv.Routes())
 	var stats map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 		t.Fatalf("stats not JSON: %v", err)
@@ -88,10 +89,11 @@ func TestV1StatsHTMXAndJSON(t *testing.T) {
 
 func TestV1ActorsFiltering(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	key := v1Fix(t, srv)
 
 	// Unfiltered JSON.
-	w := do(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json", nil), srv.Routes())
+	w := do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json", nil), cookie), srv.Routes())
 	var rows []correlator.ActorRow
 	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
 		t.Fatal(err)
@@ -104,7 +106,7 @@ func TestV1ActorsFiltering(t *testing.T) {
 	}
 
 	// IP substring filter matches.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&q=203.0.113.10", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&q=203.0.113.10", nil), cookie), srv.Routes())
 	if err := json.Unmarshal(w.Body.Bytes(), &rows); err != nil {
 		t.Fatal(err)
 	}
@@ -113,28 +115,28 @@ func TestV1ActorsFiltering(t *testing.T) {
 	}
 
 	// Non-matching IP filter drops the row.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&q=198.51.100.7", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&q=198.51.100.7", nil), cookie), srv.Routes())
 	_ = json.Unmarshal(w.Body.Bytes(), &rows)
 	if len(rows) != 0 {
 		t.Errorf("q=non-match returned %d rows, want 0", len(rows))
 	}
 
 	// min_score filter.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&min_score=999", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&min_score=999", nil), cookie), srv.Routes())
 	_ = json.Unmarshal(w.Body.Bytes(), &rows)
 	if len(rows) != 0 {
 		t.Errorf("min_score=999 returned %d rows, want 0", len(rows))
 	}
 
 	// status filter.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&status=blocked", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors?format=json&status=blocked", nil), cookie), srv.Routes())
 	_ = json.Unmarshal(w.Body.Bytes(), &rows)
 	if len(rows) != 0 {
 		t.Errorf("status=blocked returned %d rows, want 0", len(rows))
 	}
 
 	// HTMX mode renders table rows.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/actors", nil)
+	req := withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors", nil), cookie)
 	req.Header.Set("HX-Request", "true")
 	w = do(req, srv.Routes())
 	if !strings.Contains(w.Body.String(), "<tr") {
@@ -146,9 +148,10 @@ func TestV1ActorsFiltering(t *testing.T) {
 
 func TestV1ActorDetailTimeline(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	key := v1Fix(t, srv)
 
-	w := do(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"?format=json", nil), srv.Routes())
+	w := do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"?format=json", nil), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
@@ -191,7 +194,7 @@ func TestV1ActorDetailTimeline(t *testing.T) {
 	}
 
 	// HTML mode renders the forensic timeline + mutation diff section.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key, nil)
+	req := withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key, nil), cookie)
 	req.Header.Set("HX-Request", "true")
 	w = do(req, srv.Routes())
 	body := w.Body.String()
@@ -202,7 +205,7 @@ func TestV1ActorDetailTimeline(t *testing.T) {
 	}
 
 	// Unknown actor → 404.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors/nope?format=json", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors/nope?format=json", nil), cookie), srv.Routes())
 	if w.Code != http.StatusNotFound {
 		t.Errorf("unknown actor status = %d, want 404", w.Code)
 	}
@@ -212,11 +215,13 @@ func TestV1ActorDetailTimeline(t *testing.T) {
 
 func TestV1ActorActionOverride(t *testing.T) {
 	srv, st := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	key := v1Fix(t, srv)
 
 	post := func(action string) *httptest.ResponseRecorder {
 		body := bytes.NewReader([]byte(`{"action":"` + action + `"}`))
-		return do(httptest.NewRequest(http.MethodPost, "/api/v1/actors/"+key+"/action", body), srv.Routes())
+		req := withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/actors/"+key+"/action", body), cookie)
+		return do(req, srv.Routes())
 	}
 
 	// block
@@ -229,7 +234,7 @@ func TestV1ActorActionOverride(t *testing.T) {
 		t.Errorf("actor status after block = %+v (ok=%v)", a, ok)
 	}
 	// actor map regenerated with the block entry
-	mapResp := do(httptest.NewRequest(http.MethodGet, "/exports/miragegate_actors.map", nil), srv.Routes())
+	mapResp := do(withCookie(httptest.NewRequest(http.MethodGet, "/exports/miragegate_actors.map", nil), cookie), srv.Routes())
 	if !strings.Contains(mapResp.Body.String(), `"block"`) {
 		t.Error("actor map does not reflect manual block")
 	}
@@ -265,9 +270,10 @@ func TestV1ActorActionOverride(t *testing.T) {
 
 func TestV1SettingsRoundTrip(t *testing.T) {
 	srv, st := newTestServer(t)
+	cookie := loginCookie(t, srv)
 
 	// Defaults.
-	w := do(httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil), srv.Routes())
+	w := do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil), cookie), srv.Routes())
 	var snap map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &snap); err != nil {
 		t.Fatal(err)
@@ -283,7 +289,7 @@ func TestV1SettingsRoundTrip(t *testing.T) {
 		"webhook_url":"https://soc.example.test/hook",
 		"webhook_secret":"topsecret99"
 	}`))
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST settings status = %d body=%s", w.Code, w.Body.String())
 	}
@@ -306,7 +312,7 @@ func TestV1SettingsRoundTrip(t *testing.T) {
 	}
 
 	// Secret masked in responses, never in full.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil), cookie), srv.Routes())
 	_ = json.Unmarshal(w.Body.Bytes(), &snap)
 	masked, _ := snap["webhook_secret_masked"].(string)
 	if !strings.HasSuffix(masked, "et99") || strings.Contains(masked, "topsecret") {
@@ -318,7 +324,7 @@ func TestV1SettingsRoundTrip(t *testing.T) {
 
 	// Empty secret keeps the existing one.
 	body = bytes.NewReader([]byte(`{"webhook_secret":""}`))
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("empty-secret POST status = %d", w.Code)
 	}
@@ -327,21 +333,29 @@ func TestV1SettingsRoundTrip(t *testing.T) {
 	}
 
 	// Validation.
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings",
-		bytes.NewReader([]byte(`{"detection_threshold":150}`))), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings",
+		bytes.NewReader([]byte(`{"detection_threshold":150}`))), cookie), srv.Routes())
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("threshold 150 status = %d, want 400", w.Code)
 	}
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings",
-		bytes.NewReader([]byte(`{"action_mode":"vaporize"}`))), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings",
+		bytes.NewReader([]byte(`{"action_mode":"vaporize"}`))), cookie), srv.Routes())
 	if w.Code != http.StatusBadRequest {
 		t.Errorf("bad mode status = %d, want 400", w.Code)
 	}
 
-	// Settings page is embedded and served.
-	w = do(httptest.NewRequest(http.MethodGet, "/settings", nil), srv.Routes())
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Detection Settings") {
+	// Settings page is embedded and served (authenticated, shared navbar,
+	// v1.2.0 tabbed layout).
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/settings", nil), cookie), srv.Routes())
+	settingsBody := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(settingsBody, "Enterprise Settings") {
 		t.Errorf("settings page status = %d", w.Code)
+	}
+	for _, tab := range []string{"Enforcement &amp; Edge", "Detection &amp; Tuning",
+		"SIEM &amp; Notifications", "Security &amp; Maintenance"} {
+		if !strings.Contains(settingsBody, tab) {
+			t.Errorf("settings page missing tab %q", tab)
+		}
 	}
 }
 
@@ -413,6 +427,7 @@ func TestV1HoneypotEvents(t *testing.T) {
 // SQLite and rewrites /exports/miragegate_actors.map — no new traffic needed.
 func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
 	srv, st := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	key := v1Fix(t, srv)
 
 	// Confirm the actor through the honeypot canary (score → 100, confirmed).
@@ -440,7 +455,7 @@ func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
 
 	// Toggle ACTION_MODE → honeypot. The map must regenerate inside this request.
 	body := bytes.NewReader([]byte(`{"action_mode":"honeypot"}`))
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("settings POST status = %d body=%s", w.Code, w.Body.String())
 	}
@@ -464,7 +479,7 @@ func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
 
 	// Toggling back to observe updates the map again (and back).
 	body = bytes.NewReader([]byte(`{"action_mode":"observe"}`))
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("toggle-back status = %d", w.Code)
 	}
@@ -478,7 +493,7 @@ func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
 
 	// Threshold-only changes also trigger regeneration (no error path).
 	body = bytes.NewReader([]byte(`{"detection_threshold":30}`))
-	w = do(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodPost, "/api/v1/settings", body), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("threshold POST status = %d", w.Code)
 	}
@@ -494,9 +509,10 @@ func TestV1SettingsRegenerateMapImmediately(t *testing.T) {
 // active-link highlight class may differ.
 func TestNavbarIdenticalAcrossPages(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 
 	headerOf := func(path string) string {
-		w := do(httptest.NewRequest(http.MethodGet, path, nil), srv.Routes())
+		w := do(withCookie(httptest.NewRequest(http.MethodGet, path, nil), cookie), srv.Routes())
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s status = %d", path, w.Code)
 		}
@@ -557,9 +573,10 @@ func TestNavbarIdenticalAcrossPages(t *testing.T) {
 
 func TestV1STIXExport(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 	key := v1Fix(t, srv)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/export/stix/"+key, nil)
+	req := withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/export/stix/"+key, nil), cookie)
 	w := do(req, srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("stix status = %d", w.Code)
@@ -590,7 +607,7 @@ func TestV1STIXExport(t *testing.T) {
 	}
 
 	// Unknown actor → 404.
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/export/stix/nope", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/export/stix/nope", nil), cookie), srv.Routes())
 	if w.Code != http.StatusNotFound {
 		t.Errorf("unknown actor stix status = %d, want 404", w.Code)
 	}
@@ -598,10 +615,11 @@ func TestV1STIXExport(t *testing.T) {
 
 func TestV1BundleDownload(t *testing.T) {
 	srv, _ := newTestServer(t)
+	cookie := loginCookie(t, srv)
 
 	// No bundle before any detection.
 	key := v1Fix(t, srv)
-	w := do(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"/bundle", nil), srv.Routes())
+	w := do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"/bundle", nil), cookie), srv.Routes())
 	if w.Code != http.StatusNotFound {
 		t.Errorf("bundle before detection status = %d, want 404", w.Code)
 	}
@@ -612,7 +630,7 @@ func TestV1BundleDownload(t *testing.T) {
 	req.Header.Set("X-Mirage-Secret", "test-canary-token")
 	do(req, srv.Routes())
 
-	w = do(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"/bundle", nil), srv.Routes())
+	w = do(withCookie(httptest.NewRequest(http.MethodGet, "/api/v1/actors/"+key+"/bundle", nil), cookie), srv.Routes())
 	if w.Code != http.StatusOK {
 		t.Fatalf("bundle download status = %d", w.Code)
 	}

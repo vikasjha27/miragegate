@@ -3,144 +3,909 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MirageGate — Settings</title>
+  <title>MirageGate — Enterprise Settings</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4"></script>
   <style>
     body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
     input[type="range"] { accent-color: #22d3ee; }
+    input[type="checkbox"] { accent-color: #22d3ee; }
   </style>
 </head>
 <body class="bg-slate-950 text-slate-200 min-h-screen">
 
   {{template "navbar" .}}
 
-  <main class="max-w-3xl mx-auto px-6 py-8">
-    <h1 class="text-xl font-semibold tracking-tight">Detection Settings</h1>
+  <main class="max-w-4xl mx-auto px-6 py-8">
+    <h1 class="text-xl font-semibold tracking-tight">Enterprise Settings</h1>
     <p class="text-xs text-slate-500 mt-1 mb-6">
-      Changes apply live and persist to the SQLite cold store — they survive restarts.
+      All changes apply live and persist to the SQLite cold store — they survive restarts.
     </p>
 
-    <form id="settings-form" class="space-y-6 bg-slate-900 border border-slate-800 rounded-xl p-6">
-      <!-- action mode -->
-      <div>
-        <label for="action_mode" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Action Mode</label>
-        <select id="action_mode" name="action_mode"
-                class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50">
-          <option value="observe">observe — record + evidence only (safe default)</option>
-          <option value="block">block — mark actors blocked + regenerate nginx/caddy map</option>
-          <option value="honeypot">honeypot — mark actors for decoy-surface routing</option>
-        </select>
-        <p class="text-[11px] text-slate-600 mt-1.5">The reactor applies this mode to every confirmed detection.</p>
-      </div>
+    <!-- ── tab bar ───────────────────────────────────────────────────── -->
+    <div id="settings-tabs" class="flex flex-wrap gap-1 mb-6 text-xs border-b border-slate-800" role="tablist">
+      <button data-tab="enforcement" role="tab" class="stab px-4 py-2 rounded-t-lg border-b-2">Enforcement &amp; Edge</button>
+      <button data-tab="detection" role="tab" class="stab px-4 py-2 rounded-t-lg border-b-2">Detection &amp; Tuning</button>
+      <button data-tab="siem" role="tab" class="stab px-4 py-2 rounded-t-lg border-b-2">SIEM &amp; Notifications</button>
+      <button data-tab="security" role="tab" class="stab px-4 py-2 rounded-t-lg border-b-2">Security &amp; Maintenance</button>
+    </div>
 
-      <!-- detection threshold -->
-      <div>
-        <label for="detection_threshold" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
-          Detection Threshold — <span id="threshold-value" class="text-cyan-300 font-mono">75</span>/100
-        </label>
-        <input id="detection_threshold" name="detection_threshold" type="range" min="0" max="100" step="1" value="75"
-               class="w-full" oninput="document.getElementById('threshold-value').textContent = this.value" />
-        <div class="flex justify-between text-[10px] text-slate-600 mt-1">
-          <span>0 — everything is evidence</span>
-          <span>75 — cadence + mutation + proxy hopping</span>
-          <span>100 — canary-confirmed only</span>
-        </div>
-        <p class="text-[11px] text-slate-600 mt-1.5">
-          Behavioral score (0–100) that fires the reactor and seals a SHA-256 forensic bundle.
-        </p>
-      </div>
-
-      <!-- webhook -->
-      <div class="grid md:grid-cols-2 gap-4">
+    <!-- ═══ TAB 1 — Enforcement & Edge ═══════════════════════════════ -->
+    <section id="tab-enforcement" class="tab-panel space-y-6">
+      <form id="form-enforcement" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
         <div>
-          <label for="webhook_url" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Webhook URL</label>
-          <input id="webhook_url" name="webhook_url" type="url" placeholder="https://soc.example.com/hooks/miragegate"
-                 class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
-          <p class="text-[11px] text-slate-600 mt-1.5">Signed JSON detection webhooks (HMAC-SHA256). Empty disables delivery.</p>
+          <label for="action_mode" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Action Mode</label>
+          <select id="action_mode" name="action_mode"
+                  class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50">
+            <option value="observe">observe — record + evidence only (safe default)</option>
+            <option value="block">block — mark actors blocked + regenerate nginx/caddy map</option>
+            <option value="honeypot">honeypot — mark actors for decoy-surface routing</option>
+          </select>
+          <p class="text-[11px] text-slate-600 mt-1.5">
+            The reactor applies this mode to every confirmed detection. Saving re-evaluates all stored
+            actors and regenerates the exported map immediately.
+          </p>
         </div>
+
         <div>
-          <label for="webhook_secret" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Webhook Secret</label>
-          <input id="webhook_secret" name="webhook_secret" type="password" placeholder="(unchanged)"
-                 class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
-          <p id="secret-status" class="text-[11px] text-slate-600 mt-1.5">not configured</p>
+          <label for="allowlist_cidrs" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Trusted Allowlist (CIDRs)</label>
+          <textarea id="allowlist_cidrs" name="allowlist_cidrs" rows="2" placeholder="127.0.0.1/32, ::1/128"
+                    class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50"></textarea>
+          <p class="text-[11px] text-slate-600 mt-1.5">
+            Source IPs in these ranges bypass correlation entirely (health checks, internal monitoring).
+            Comma / newline / space separated; bare IPs expand to /32 or /128.
+          </p>
         </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Cloudflare Edge Push</div>
+          <div class="grid md:grid-cols-3 gap-4">
+            <div>
+              <label for="cf_api_token" class="block text-[11px] text-slate-500 mb-1">API Token</label>
+              <input id="cf_api_token" type="password" placeholder="(unchanged)"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+              <p id="cf-token-status" class="text-[11px] text-slate-600 mt-1">not configured</p>
+            </div>
+            <div>
+              <label for="cf_account_id" class="block text-[11px] text-slate-500 mb-1">Account ID</label>
+              <input id="cf_account_id" type="text" placeholder="abc123…"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="cf_list_id" class="block text-[11px] text-slate-500 mb-1">IP List ID</label>
+              <input id="cf_list_id" type="text" placeholder="def456…"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-600 mt-1.5">
+            Confirmed blocked / honeypotted actors are pushed to this Cloudflare IP list alongside the local map.
+            Requires an IP-list-scoped token; leave the token blank to keep the existing one.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
+          <button type="submit" class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Save enforcement</button>
+          <span id="tab1-status" class="text-xs"></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- ═══ TAB 2 — Detection & Tuning ═══════════════════════════════ -->
+    <section id="tab-detection" class="tab-panel hidden space-y-6">
+      <form id="form-detection" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
+        <div>
+          <label for="detection_threshold" class="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">
+            Detection Threshold — <span id="threshold-value" class="text-cyan-300 font-mono">75</span>/100
+          </label>
+          <input id="detection_threshold" type="range" min="0" max="100" step="1" value="75"
+                 class="w-full" oninput="document.getElementById('threshold-value').textContent = this.value" />
+          <div class="flex justify-between text-[10px] text-slate-600 mt-1">
+            <span>0 — everything is evidence</span>
+            <span>75 — cadence + mutation + proxy hopping</span>
+            <span>100 — canary-confirmed only</span>
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-3 gap-4">
+          <div>
+            <label for="window_minutes" class="block text-[11px] text-slate-500 mb-1">Sliding window (minutes)</label>
+            <input id="window_minutes" type="number" min="1" max="1440" value="10"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            <p class="text-[10px] text-slate-600 mt-1">Correlation graph "active" horizon.</p>
+          </div>
+          <div>
+            <label class="block text-[11px] text-slate-500 mb-1">LLM cadence window (sec)</label>
+            <div class="flex items-center gap-2">
+              <input id="llm_cadence_min_sec" type="number" min="1" max="3600" value="2"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+              <span class="text-slate-600">–</span>
+              <input id="llm_cadence_max_sec" type="number" min="1" max="3600" value="15"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <p class="text-[10px] text-slate-600 mt-1">Probe→pause→mutate band (default 2–15s).</p>
+          </div>
+          <div>
+            <label for="proxy_hop_count" class="block text-[11px] text-slate-500 mb-1">Proxy hop count</label>
+            <input id="proxy_hop_count" type="number" min="2" max="1000" value="3"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            <p class="text-[10px] text-slate-600 mt-1">Distinct IPs / 5 min that fire velocity (default 3).</p>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Factor Weights (points, 0–100)</div>
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
+            <div>
+              <label for="weight_cadence" class="block text-[11px] text-cyan-400 mb-1">Cadence</label>
+              <input id="weight_cadence" type="number" min="0" max="100" value="25"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="weight_mutation" class="block text-[11px] text-rose-400 mb-1">Mutation</label>
+              <input id="weight_mutation" type="number" min="0" max="100" value="30"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="weight_velocity" class="block text-[11px] text-amber-400 mb-1">Proxy Velocity</label>
+              <input id="weight_velocity" type="number" min="0" max="100" value="20"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="weight_recon" class="block text-[11px] text-violet-400 mb-1">Recon</label>
+              <input id="weight_recon" type="number" min="0" max="100" value="15"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="weight_stealth" class="block text-[11px] text-emerald-400 mb-1" title="Stealth browser UA without Sec-Fetch-Mode/Accept-Language, or X-Redirector-Target relay header">Stealth</label>
+              <input id="weight_stealth" type="number" min="0" max="100" value="15"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-600 mt-1.5">
+            Weights apply to subsequent events — historical scores and sealed bundles are never
+            retroactively rewritten (evidence immutability). Canary confirmation always clamps to 100.
+          </p>
+        </div>
+
+        <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
+          <button type="submit" class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Save tuning</button>
+          <span id="tab2-status" class="text-xs"></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- ═══ TAB 3 — SIEM & Notifications ═════════════════════════════ -->
+    <section id="tab-siem" class="tab-panel hidden space-y-6">
+      <form id="form-siem" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">SIEM Forwarder</div>
+          <div class="space-y-3">
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="siem_cef_enabled" type="checkbox" class="w-3.5 h-3.5" />
+              CEF over Syslog
+            </label>
+            <input id="siem_cef_addr" type="text" placeholder="tcp://syslog.example.com:514  or  udp://127.0.0.1:514"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            <p class="text-[10px] text-slate-600 -mt-1">CEF:0|MirageGate|CoreEngine|1.2.0 — Sentinel / QRadar / ArcSight compatible.</p>
+
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+              <input id="siem_http_enabled" type="checkbox" class="w-3.5 h-3.5" />
+              JSON over HTTP/HTTPS webhook / HEC
+            </label>
+            <input id="siem_http_url" type="url" placeholder="https://splunk.example.com:8088/services/collector/event"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            <div class="grid md:grid-cols-2 gap-4">
+              <div>
+                <input id="siem_http_auth" type="password" placeholder="(unchanged) — e.g. Splunk &lt;token&gt; / ApiKey &lt;b64&gt; / Bearer &lt;key&gt;"
+                       class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+                <p id="siem-auth-status" class="text-[10px] text-slate-600 mt-1">Authorization header not configured</p>
+              </div>
+              <label class="flex items-center gap-2 text-xs text-slate-400 cursor-pointer self-center">
+                <input id="siem_http_skip_verify" type="checkbox" class="w-3.5 h-3.5" />
+                Skip TLS verify <span class="text-slate-600">(lab / self-signed only)</span>
+              </label>
+            </div>
+          </div>
+          <div class="flex items-center gap-3 mt-4">
+            <button type="button" id="btn-test-siem"
+                    class="px-4 py-2 rounded-lg text-xs font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/30 hover:bg-violet-500/25 transition-colors">
+              🧪 Test SIEM delivery
+            </button>
+            <span id="tab3a-status" class="text-xs"></span>
+          </div>
+          <div id="siem-test-results" class="mt-2 space-y-1 text-xs"></div>
+        </div>
+
+        <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
+          <button type="submit" class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Save SIEM config</button>
+        </div>
+      </form>
+
+      <form id="form-notify" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
+        <div>
+          <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Alert Notifications</div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div>
+              <label for="notify_slack_url" class="block text-[11px] text-slate-500 mb-1">Slack webhook</label>
+              <input id="notify_slack_url" type="url" placeholder="https://hooks.slack.com/services/…"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="notify_discord_url" class="block text-[11px] text-slate-500 mb-1">Discord webhook</label>
+              <input id="notify_discord_url" type="url" placeholder="https://discord.com/api/webhooks/…"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="notify_teams_url" class="block text-[11px] text-slate-500 mb-1">Microsoft Teams webhook</label>
+              <input id="notify_teams_url" type="url" placeholder="https://contoso.webhook.office.com/…"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="notify_generic_url" class="block text-[11px] text-slate-500 mb-1">Generic webhook URL</label>
+              <input id="notify_generic_url" type="url" placeholder="https://soc.example.com/alerts"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            </div>
+            <div>
+              <label for="notify_generic_secret" class="block text-[11px] text-slate-500 mb-1">Generic HMAC secret</label>
+              <input id="notify_generic_secret" type="password" placeholder="(unchanged)"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+              <p id="notify-secret-status" class="text-[10px] text-slate-600 mt-1">signs payloads via X-MirageGate-Signature</p>
+            </div>
+            <div>
+              <label for="notification_cooldown_min" class="block text-[11px] text-slate-500 mb-1">Per-actor cooldown (min, 0 = off)</label>
+              <input id="notification_cooldown_min" type="number" min="0" max="1440" value="15"
+                     class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+            </div>
+          </div>
+          <div class="flex flex-wrap gap-4 mt-3">
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="notify_on_confirmed" type="checkbox" checked class="w-3.5 h-3.5" />
+              Notify on confirmed detections
+            </label>
+            <label class="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+              <input id="notify_on_canary" type="checkbox" checked class="w-3.5 h-3.5" />
+              Notify on canary triggers
+            </label>
+          </div>
+          <div class="flex items-center gap-3 mt-4">
+            <button type="button" id="btn-test-notify"
+                    class="px-4 py-2 rounded-lg text-xs font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/30 hover:bg-violet-500/25 transition-colors">
+              🧪 Test notification delivery
+            </button>
+            <span id="tab3b-status" class="text-xs"></span>
+          </div>
+          <div id="notify-test-results" class="mt-2 space-y-1 text-xs"></div>
+        </div>
+
+        <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
+          <button type="submit" class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Save notifications</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ═══ TAB 4 — Security & Maintenance ═══════════════════════════ -->
+    <section id="tab-security" class="tab-panel hidden space-y-6">
+
+      <!-- ── Red-Team Suppression (v1.3.0) ─────────────────────────── -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-200">🔇 Red-Team Suppression</h2>
+            <p class="text-[11px] text-slate-500 mt-1 max-w-xl">
+              Authorized drills: <b>mute_alerts</b> keeps full correlation, scoring and forensic
+              evidence but silences SIEM forwarding + alerts; <b>bypass_all</b> skips correlation
+              and enforcement entirely (like the allowlist, but time-bound).
+              Suppressed actors wear a 🔇 badge on the radar.
+            </p>
+          </div>
+          <span id="suppression-banner" class="px-2.5 py-1 rounded-full text-[11px] border bg-slate-950 border-slate-700 text-slate-500">checking…</span>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div>
+            <label for="supp-label" class="block text-[11px] text-slate-500 mb-1">Label</label>
+            <input id="supp-label" type="text" value="Authorized Red Team Drill"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+          </div>
+          <div>
+            <label for="supp-mode" class="block text-[11px] text-slate-500 mb-1">Mode</label>
+            <select id="supp-mode"
+                    class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50">
+              <option value="mute_alerts">mute_alerts — record everything, silence external alerts</option>
+              <option value="bypass_all">bypass_all — skip correlation &amp; enforcement entirely</option>
+            </select>
+          </div>
+          <div>
+            <label for="supp-cidrs" class="block text-[11px] text-slate-500 mb-1">Red-team CIDRs / IPs</label>
+            <textarea id="supp-cidrs" rows="2" placeholder="203.0.113.0/24, 198.51.100.7"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50"></textarea>
+          </div>
+          <div>
+            <label for="supp-secret" class="block text-[11px] text-slate-500 mb-1">X-Mirage-RedTeam header secret</label>
+            <input id="supp-secret" type="password" placeholder="shared drill secret (rotating-proxy teams)"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+            <p class="text-[10px] text-slate-600 mt-1">Drill traffic tagging requests with this header is suppressed across every proxy egress IP. At least one scope (CIDRs or secret) is required.</p>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-end gap-2">
+          <div class="flex items-center gap-1">
+            <span class="text-[11px] text-slate-500 mr-1">quick mute</span>
+            <button type="button" data-hours="1"  class="supp-preset px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors">1h</button>
+            <button type="button" data-hours="4"  class="supp-preset px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors">4h</button>
+            <button type="button" data-hours="24" class="supp-preset px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors">24h</button>
+          </div>
+          <div>
+            <label for="supp-custom" class="block text-[11px] text-slate-500 mb-1">custom expiry (converted to UTC)</label>
+            <input id="supp-custom" type="datetime-local"
+                   class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:border-cyan-500/50" />
+          </div>
+          <button type="button" id="supp-create"
+                  class="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25 transition-colors">
+            Create suppression window
+          </button>
+          <button type="button" id="supp-end"
+                  class="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 transition-colors">
+            ⏹ End Suppression Now
+          </button>
+          <span id="supp-status" class="text-xs"></span>
+        </div>
+
+        <div id="supp-rules" class="space-y-1.5 text-xs"></div>
       </div>
 
-      <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
-        <button type="submit"
-                class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">
-          Save settings
-        </button>
-        <span id="save-status" class="text-xs"></span>
-      </div>
-    </form>
+      <form id="password-form" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-200">Change Admin Password</h2>
+          <p class="text-[11px] text-slate-500 mt-1">
+            Rotating the password does not revoke API keys or active sessions.
+          </p>
+        </div>
+        <div class="grid md:grid-cols-3 gap-4">
+          <div>
+            <label for="current_password" class="block text-[11px] text-slate-500 mb-1">Current password</label>
+            <input id="current_password" type="password" autocomplete="current-password"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+          </div>
+          <div>
+            <label for="new_password" class="block text-[11px] text-slate-500 mb-1">New password</label>
+            <input id="new_password" type="password" autocomplete="new-password"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+          </div>
+          <div>
+            <label for="confirm_password" class="block text-[11px] text-slate-500 mb-1">Confirm new password</label>
+            <input id="confirm_password" type="password" autocomplete="new-password"
+                   class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+          </div>
+        </div>
+        <div class="flex items-center gap-3">
+          <button type="submit" class="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Update password</button>
+          <span id="password-status" class="text-xs"></span>
+        </div>
+      </form>
+
+      <form id="apikey-form" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-200">API Keys</h2>
+          <p class="text-[11px] text-slate-500 mt-1">
+            Programmatic access (<span class="font-mono">Authorization: Bearer &lt;key&gt;</span>) for the REST API and STIX exports.
+            Keys are stored hashed and shown exactly once.
+          </p>
+        </div>
+        <div id="new-key-box" class="hidden p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30">
+          <div class="text-[11px] text-emerald-300 font-semibold mb-1">New API key — copy it now, it is shown only once:</div>
+          <code id="new-key-value" class="block text-xs font-mono text-slate-200 break-all select-all"></code>
+        </div>
+        <div class="flex gap-2">
+          <input id="apikey-name" type="text" placeholder="key name (e.g. soc-export)"
+                 class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm placeholder:text-slate-700 focus:outline-none focus:border-cyan-500/50" />
+          <button type="submit" class="px-4 py-2 rounded-lg text-xs font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Generate key</button>
+        </div>
+        <div id="apikey-list" class="space-y-1.5 text-xs"></div>
+        <span id="apikey-status" class="text-xs"></span>
+      </form>
+
+      <form id="form-maintenance" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+        <div>
+          <h2 class="text-sm font-semibold text-slate-200">Event Retention &amp; Pruning</h2>
+          <p class="text-[11px] text-slate-500 mt-1">
+            Raw request events older than the retention window can be pruned to bound the cold store.
+            Evidence bundles are append-only forensic artifacts and are <b>never</b> pruned.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-end gap-4">
+          <div>
+            <label for="event_retention_days" class="block text-[11px] text-slate-500 mb-1">Retention (days, 1–3650)</label>
+            <input id="event_retention_days" type="number" min="1" max="3650" value="90"
+                   class="w-40 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:border-cyan-500/50" />
+          </div>
+          <button type="submit" id="btn-prune"
+                  class="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-300 border border-rose-500/30 hover:bg-rose-500/25 transition-colors">
+            🧹 Prune old events now
+          </button>
+          <span id="prune-status" class="text-xs"></span>
+        </div>
+        <div class="flex items-center gap-3 pt-2 border-t border-slate-800">
+          <button type="button" id="btn-save-retention" class="px-5 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">Save retention</button>
+          <span id="tab4-status" class="text-xs"></span>
+        </div>
+      </form>
+    </section>
 
     <div class="mt-6 text-[11px] text-slate-600 space-y-1">
-      <p>• Settings persist to the <span class="font-mono">settings</span> table (SQLite WAL) and are re-applied on engine start.</p>
-      <p>• The webhook secret is stored server-side and only ever disclosed masked (last 4 characters).</p>
+      <p>• Secrets (webhook secret, Cloudflare token, SIEM auth, HMAC secret) are stored server-side and only ever disclosed masked (last 4 characters).</p>
       <p>• Honeypot telemetry is authenticated separately via the <span class="font-mono">CANARY_TOKEN</span> / <span class="font-mono">X-Mirage-Secret</span> environment secret.</p>
+      <p>• On first boot with no <span class="font-mono">ADMIN_PASSWORD</span>, a random 16-char admin password is generated and logged once — check the container logs.</p>
     </div>
   </main>
 
   <script>
+    /* ── tabs (last-used tab persists via localStorage) ─────────────── */
+    const TAB_ACTIVE = 'stab px-4 py-2 rounded-t-lg border-b-2 border-cyan-400 text-slate-100 bg-slate-900/60';
+    const TAB_IDLE = 'stab px-4 py-2 rounded-t-lg border-b-2 border-transparent text-slate-500 hover:text-slate-300';
+
+    function switchTab(name) {
+      document.querySelectorAll('.stab').forEach(btn => {
+        btn.className = btn.dataset.tab === name ? TAB_ACTIVE : TAB_IDLE;
+      });
+      document.querySelectorAll('.tab-panel').forEach(panel => {
+        panel.classList.toggle('hidden', panel.id !== 'tab-' + name);
+      });
+      try { localStorage.setItem('mg-settings-tab', name); } catch (e) { /* private mode */ }
+    }
+    document.querySelectorAll('.stab').forEach(btn => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    /* ── helpers ────────────────────────────────────────────────────── */
+    function escapeHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function setStatus(el, text, cls) {
+      el.textContent = text;
+      el.className = 'text-xs ' + cls;
+    }
+    function numVal(id) {
+      const v = parseInt(document.getElementById(id).value, 10);
+      return Number.isNaN(v) ? null : v;
+    }
+    function saveSettings(payload, statusEl, doneLabel) {
+      statusEl.textContent = 'saving…';
+      statusEl.className = 'text-xs text-slate-400';
+      return fetch('/api/v1/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).then(async res => {
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        if (body.map_warning) {
+          setStatus(statusEl, '⚠ saved, but ' + body.map_warning, 'text-amber-400');
+        } else {
+          setStatus(statusEl, '✓ ' + (doneLabel || 'saved') + ' — applied live + persisted', 'text-emerald-400');
+        }
+        loadSettings();
+      }).catch(err => {
+        setStatus(statusEl, '✗ ' + err.message, 'text-rose-400');
+      });
+    }
+
+    /* ── load all settings ──────────────────────────────────────────── */
     async function loadSettings() {
       try {
         const res = await fetch('/api/v1/settings?format=json');
         if (!res.ok) throw new Error(res.statusText);
         const s = await res.json();
+
+        // tab 1 — enforcement
         document.getElementById('action_mode').value = s.action_mode || 'observe';
+        document.getElementById('allowlist_cidrs').value = s.allowlist_cidrs || '';
+        document.getElementById('cf_account_id').value = s.cf_account_id || '';
+        document.getElementById('cf_list_id').value = s.cf_list_id || '';
+        setStatus(document.getElementById('cf-token-status'),
+          s.cf_api_token_configured ? 'configured: ' + (s.cf_api_token_masked || '••••') + ' — leave blank to keep' : 'not configured',
+          'text-[11px] text-slate-600');
+
+        // tab 2 — detection & tuning
         document.getElementById('detection_threshold').value = s.detection_threshold ?? 75;
         document.getElementById('threshold-value').textContent = s.detection_threshold ?? 75;
-        document.getElementById('webhook_url').value = s.webhook_url || '';
-        const secretStatus = document.getElementById('secret-status');
-        if (s.webhook_secret_configured) {
-          secretStatus.textContent = 'configured: ' + (s.webhook_secret_masked || '••••') + ' — leave blank to keep';
-        } else {
-          secretStatus.textContent = 'not configured';
-        }
+        document.getElementById('window_minutes').value = s.window_minutes ?? 10;
+        document.getElementById('llm_cadence_min_sec').value = s.llm_cadence_min_sec ?? 2;
+        document.getElementById('llm_cadence_max_sec').value = s.llm_cadence_max_sec ?? 15;
+        document.getElementById('proxy_hop_count').value = s.proxy_hop_count ?? 3;
+        document.getElementById('weight_cadence').value = s.weight_cadence ?? 25;
+        document.getElementById('weight_mutation').value = s.weight_mutation ?? 30;
+        document.getElementById('weight_velocity').value = s.weight_velocity ?? 20;
+        document.getElementById('weight_recon').value = s.weight_recon ?? 15;
+        document.getElementById('weight_stealth').value = s.weight_stealth ?? 15;
+
+        // tab 3 — SIEM
+        document.getElementById('siem_cef_enabled').checked = !!s.siem_cef_enabled;
+        document.getElementById('siem_cef_addr').value = s.siem_cef_addr || '';
+        document.getElementById('siem_http_enabled').checked = !!s.siem_http_enabled;
+        document.getElementById('siem_http_url').value = s.siem_http_url || '';
+        document.getElementById('siem_http_skip_verify').checked = !!s.siem_http_skip_verify;
+        setStatus(document.getElementById('siem-auth-status'),
+          s.siem_http_auth_configured ? 'configured: ' + (s.siem_http_auth_masked || '••••') + ' — leave blank to keep' : 'Authorization header not configured',
+          'text-[10px] text-slate-600');
+
+        // tab 3 — notifications
+        document.getElementById('notify_slack_url').value = s.notify_slack_url || '';
+        document.getElementById('notify_discord_url').value = s.notify_discord_url || '';
+        document.getElementById('notify_teams_url').value = s.notify_teams_url || '';
+        document.getElementById('notify_generic_url').value = s.notify_generic_url || '';
+        document.getElementById('notification_cooldown_min').value = s.notification_cooldown_min ?? 15;
+        document.getElementById('notify_on_confirmed').checked = s.notify_on_confirmed !== false;
+        document.getElementById('notify_on_canary').checked = s.notify_on_canary !== false;
+        setStatus(document.getElementById('notify-secret-status'),
+          s.notify_generic_secret_configured ? 'configured: ' + (s.notify_generic_secret_masked || '••••') + ' — leave blank to keep' : 'signs payloads via X-MirageGate-Signature',
+          'text-[10px] text-slate-600');
+
+        // tab 4 — maintenance
+        document.getElementById('event_retention_days').value = s.event_retention_days ?? 90;
       } catch (err) {
-        const el = document.getElementById('save-status');
-        el.textContent = '✗ failed to load settings: ' + err.message;
-        el.className = 'text-xs text-rose-400';
+        setStatus(document.getElementById('tab1-status'), '✗ failed to load settings: ' + err.message, 'text-xs text-rose-400');
       }
     }
 
-    document.getElementById('settings-form').addEventListener('submit', async function (e) {
+    /* ── tab save handlers ──────────────────────────────────────────── */
+    document.getElementById('form-enforcement').addEventListener('submit', function (e) {
       e.preventDefault();
-      const statusEl = document.getElementById('save-status');
-      statusEl.textContent = 'saving…';
-      statusEl.className = 'text-xs text-slate-400';
-
       const payload = {
         action_mode: document.getElementById('action_mode').value,
-        detection_threshold: parseInt(document.getElementById('detection_threshold').value, 10),
-        webhook_url: document.getElementById('webhook_url').value
+        allowlist_cidrs: document.getElementById('allowlist_cidrs').value,
+        cf_account_id: document.getElementById('cf_account_id').value,
+        cf_list_id: document.getElementById('cf_list_id').value
       };
-      const secret = document.getElementById('webhook_secret').value;
-      if (secret) payload.webhook_secret = secret; // blank = keep existing
+      const cfToken = document.getElementById('cf_api_token').value;
+      if (cfToken) payload.cf_api_token = cfToken; // blank = keep
+      saveSettings(payload, document.getElementById('tab1-status'), 'enforcement saved');
+      document.getElementById('cf_api_token').value = '';
+    });
 
+    document.getElementById('form-detection').addEventListener('submit', function (e) {
+      e.preventDefault();
+      const payload = { detection_threshold: numVal('detection_threshold') };
+      for (const id of ['window_minutes', 'llm_cadence_min_sec', 'llm_cadence_max_sec',
+                        'proxy_hop_count', 'weight_cadence', 'weight_mutation',
+                        'weight_velocity', 'weight_recon', 'weight_stealth']) {
+        const v = numVal(id);
+        if (v !== null) payload[id] = v;
+      }
+      saveSettings(payload, document.getElementById('tab2-status'), 'tuning saved');
+    });
+
+    document.getElementById('form-siem').addEventListener('submit', function (e) {
+      e.preventDefault();
+      const payload = {
+        siem_cef_enabled: document.getElementById('siem_cef_enabled').checked,
+        siem_cef_addr: document.getElementById('siem_cef_addr').value,
+        siem_http_enabled: document.getElementById('siem_http_enabled').checked,
+        siem_http_url: document.getElementById('siem_http_url').value,
+        siem_http_skip_verify: document.getElementById('siem_http_skip_verify').checked
+      };
+      const auth = document.getElementById('siem_http_auth').value;
+      if (auth) payload.siem_http_auth = auth; // blank = keep
+      saveSettings(payload, document.getElementById('tab3a-status'), 'SIEM config saved');
+      document.getElementById('siem_http_auth').value = '';
+    });
+
+    document.getElementById('form-notify').addEventListener('submit', function (e) {
+      e.preventDefault();
+      const payload = {
+        notify_slack_url: document.getElementById('notify_slack_url').value,
+        notify_discord_url: document.getElementById('notify_discord_url').value,
+        notify_teams_url: document.getElementById('notify_teams_url').value,
+        notify_generic_url: document.getElementById('notify_generic_url').value,
+        notification_cooldown_min: numVal('notification_cooldown_min') ?? 0,
+        notify_on_confirmed: document.getElementById('notify_on_confirmed').checked,
+        notify_on_canary: document.getElementById('notify_on_canary').checked
+      };
+      const secret = document.getElementById('notify_generic_secret').value;
+      if (secret) payload.notify_generic_secret = secret; // blank = keep
+      saveSettings(payload, document.getElementById('tab3b-status'), 'notifications saved');
+      document.getElementById('notify_generic_secret').value = '';
+    });
+
+    document.getElementById('btn-save-retention').addEventListener('click', function () {
+      const v = numVal('event_retention_days');
+      if (v === null) return;
+      saveSettings({ event_retention_days: v }, document.getElementById('tab4-status'), 'retention saved');
+    });
+
+    /* ── test buttons (live success/error feedback) ─────────────────── */
+    function renderResults(el, results, okAll) {
+      el.innerHTML = (results || []).map(r =>
+        '<div class="' + (r.ok ? 'text-emerald-400' : 'text-rose-400') + '">' +
+        (r.ok ? '✓' : '✗') + ' <b>' + escapeHtml(r.sink || r.channel) + '</b>: ' + escapeHtml(r.detail) +
+        '</div>').join('') ||
+        '<div class="text-slate-500">no results</div>';
+    }
+
+    document.getElementById('btn-test-siem').addEventListener('click', async function () {
+      const resultsEl = document.getElementById('siem-test-results');
+      const statusEl = document.getElementById('tab3a-status');
+      setStatus(statusEl, 'testing…', 'text-xs text-slate-400');
+      resultsEl.innerHTML = '';
       try {
-        const res = await fetch('/api/v1/settings', {
+        const res = await fetch('/api/v1/settings/test-siem', { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 400) {
+          setStatus(statusEl, '✗ ' + (body.error || 'not configured'), 'text-xs text-rose-400');
+          return;
+        }
+        renderResults(resultsEl, body.results);
+        setStatus(statusEl, body.ok ? '✓ SIEM test delivered' : '✗ all SIEM sinks failed',
+          body.ok ? 'text-xs text-emerald-400' : 'text-xs text-rose-400');
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    });
+
+    document.getElementById('btn-test-notify').addEventListener('click', async function () {
+      const resultsEl = document.getElementById('notify-test-results');
+      const statusEl = document.getElementById('tab3b-status');
+      setStatus(statusEl, 'testing…', 'text-xs text-slate-400');
+      resultsEl.innerHTML = '';
+      try {
+        const res = await fetch('/api/v1/settings/test-notification', { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (res.status === 400) {
+          setStatus(statusEl, '✗ ' + (body.error || 'not configured'), 'text-xs text-rose-400');
+          return;
+        }
+        renderResults(resultsEl, body.results);
+        setStatus(statusEl, body.ok ? '✓ notification delivered' : '✗ all channels failed',
+          body.ok ? 'text-xs text-emerald-400' : 'text-xs text-rose-400');
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    });
+
+    /* ── prune old events ───────────────────────────────────────────── */
+    document.getElementById('form-maintenance').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const statusEl = document.getElementById('prune-status');
+      setStatus(statusEl, 'pruning…', 'text-xs text-slate-400');
+      try {
+        const res = await fetch('/api/v1/settings/prune', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days: numVal('event_retention_days') })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        setStatus(statusEl, '✓ pruned ' + body.deleted + ' event(s) older than ' + body.days + ' day(s)', 'text-xs text-emerald-400');
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    });
+
+    /* ── password change ────────────────────────────────────────────── */
+    document.getElementById('password-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const statusEl = document.getElementById('password-status');
+      const current = document.getElementById('current_password').value;
+      const next = document.getElementById('new_password').value;
+      const confirm = document.getElementById('confirm_password').value;
+      if (next !== confirm) {
+        setStatus(statusEl, '✗ new passwords do not match', 'text-xs text-rose-400');
+        return;
+      }
+      try {
+        const res = await fetch('/api/v1/auth/password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ current_password: current, new_password: next })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        setStatus(statusEl, '✓ password updated', 'text-xs text-emerald-400');
+        document.getElementById('current_password').value = '';
+        document.getElementById('new_password').value = '';
+        document.getElementById('confirm_password').value = '';
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    });
+
+    /* ── API keys ───────────────────────────────────────────────────── */
+    async function loadApiKeys() {
+      const listEl = document.getElementById('apikey-list');
+      try {
+        const res = await fetch('/api/v1/auth/api-keys');
+        if (!res.ok) throw new Error(res.statusText);
+        const data = await res.json();
+        const keys = data.keys || [];
+        if (!keys.length) {
+          listEl.innerHTML = '<div class="text-slate-600">no API keys yet</div>';
+          return;
+        }
+        listEl.innerHTML = keys.map(function (k) {
+          const used = k.last_used_at ? new Date(k.last_used_at).toLocaleString() : 'never';
+          const status = k.revoked
+            ? '<span class="text-rose-400">revoked</span>'
+            : '<span class="text-emerald-400">active</span>';
+          const revoke = k.revoked ? '' :
+            '<button type="button" onclick="revokeKey(\'' + k.id + '\')" class="text-rose-400 hover:text-rose-300">revoke</button>';
+          return '<div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800">' +
+            '<div class="min-w-0">' +
+            '<span class="font-medium text-slate-200">' + escapeHtml(k.name) + '</span> ' + status +
+            '<div class="text-[10px] text-slate-500 font-mono">' + escapeHtml(k.key_prefix) + ' · created ' +
+            new Date(k.created_at).toLocaleDateString() + ' · last used ' + used + '</div></div>' + revoke + '</div>';
+        }).join('');
+      } catch (err) {
+        listEl.innerHTML = '<div class="text-rose-400">failed to load keys: ' + escapeHtml(err.message) + '</div>';
+      }
+    }
+
+    document.getElementById('apikey-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const statusEl = document.getElementById('apikey-status');
+      try {
+        const res = await fetch('/api/v1/auth/api-keys', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: document.getElementById('apikey-name').value })
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        document.getElementById('new-key-value').textContent = body.key;
+        document.getElementById('new-key-box').classList.remove('hidden');
+        document.getElementById('apikey-name').value = '';
+        setStatus(statusEl, '✓ key generated — shown once above', 'text-xs text-emerald-400');
+        loadApiKeys();
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    });
+
+    async function revokeKey(id) {
+      const statusEl = document.getElementById('apikey-status');
+      try {
+        const res = await fetch('/api/v1/auth/api-keys/' + encodeURIComponent(id), { method: 'DELETE' });
+        if (!res.ok) throw new Error(res.statusText);
+        setStatus(statusEl, '✓ key revoked', 'text-xs text-emerald-400');
+        loadApiKeys();
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    }
+
+    /* ── red-team suppression (v1.3.0) ──────────────────────────────── */
+    async function loadSuppression() {
+      const banner = document.getElementById('suppression-banner');
+      const listEl = document.getElementById('supp-rules');
+      try {
+        const res = await fetch('/api/v1/suppression');
+        if (!res.ok) throw new Error(res.statusText);
+        const data = await res.json();
+        const rules = data.rules || [];
+
+        if (data.active) {
+          const active = rules.find(r => r.active);
+          let until = '';
+          if (active && active.expires_at) {
+            until = ' · until ' + new Date(active.expires_at).toLocaleString();
+          }
+          banner.className = 'px-2.5 py-1 rounded-full text-[11px] border bg-emerald-500/10 border-emerald-500/30 text-emerald-300 font-semibold';
+          banner.textContent = '🔇 SUPPRESSION ACTIVE' + (active ? ' — ' + active.label + until : '');
+        } else {
+          banner.className = 'px-2.5 py-1 rounded-full text-[11px] border bg-slate-950 border-slate-700 text-slate-500';
+          banner.textContent = 'no active suppression';
+        }
+
+        if (!rules.length) {
+          listEl.innerHTML = '<div class="text-slate-600">no suppression rules yet</div>';
+          return;
+        }
+        listEl.innerHTML = rules.map(r => {
+          const scope = (r.cidr_list || '(no CIDRs)') +
+            (r.header_secret_configured ? ' + header secret ' + r.header_secret_masked : '');
+          const expiry = r.expires_at ? ' · expires ' + new Date(r.expires_at).toLocaleString() : ' · no expiry';
+          const state = r.active
+            ? '<span class="text-emerald-400">● active</span>'
+            : (r.enabled ? '<span class="text-amber-400">● expired-window</span>' : '<span class="text-slate-600">○ disabled</span>');
+          const toggleLabel = r.enabled ? 'disable' : 'enable';
+          return '<div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-950 border border-slate-800">' +
+            '<div class="min-w-0">' +
+            '<span class="font-medium ' + (r.enabled ? 'text-slate-200' : 'text-slate-500') + '">' + escapeHtml(r.label) + '</span> ' +
+            '<span class="px-1.5 py-0.5 rounded text-[9px] font-mono border border-slate-700 text-slate-400">' + escapeHtml(r.mode) + '</span> ' + state +
+            '<div class="text-[10px] text-slate-500 font-mono truncate">' + escapeHtml(scope) + expiry + '</div></div>' +
+            '<div class="flex gap-2 shrink-0">' +
+            '<button type="button" onclick="toggleRule(\'' + r.id + '\', ' + (r.enabled ? 'false' : 'true') + ')" class="text-cyan-400 hover:text-cyan-300">' + toggleLabel + '</button>' +
+            '<button type="button" onclick="deleteRule(\'' + r.id + '\')" class="text-rose-400 hover:text-rose-300">delete</button>' +
+            '</div></div>';
+        }).join('');
+      } catch (err) {
+        banner.textContent = 'failed to load: ' + err.message;
+        banner.className = 'px-2.5 py-1 rounded-full text-[11px] border bg-rose-500/10 border-rose-500/30 text-rose-300';
+      }
+    }
+
+    async function createSuppression(hours) {
+      const statusEl = document.getElementById('supp-status');
+      let expiresAt = null;
+      if (hours !== null && hours !== undefined) {
+        expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+      } else {
+        const custom = document.getElementById('supp-custom').value;
+        if (!custom) {
+          setStatus(statusEl, '✗ pick a quick preset or a custom expiry', 'text-xs text-rose-400');
+          return;
+        }
+        expiresAt = new Date(custom).toISOString(); // datetime-local → UTC
+      }
+      const payload = {
+        label: document.getElementById('supp-label').value,
+        mode: document.getElementById('supp-mode').value,
+        cidr_list: document.getElementById('supp-cidrs').value,
+        header_secret: document.getElementById('supp-secret').value,
+        expires_at: expiresAt
+      };
+      try {
+        const res = await fetch('/api/v1/suppression/rules', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        if (!res.ok) {
-          const text = await res.text();
-          throw new Error(text || res.statusText);
-        }
-        statusEl.textContent = '✓ saved — applied live + persisted to SQLite';
-        statusEl.className = 'text-xs text-emerald-400';
-        document.getElementById('webhook_secret').value = '';
-        loadSettings();
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        setStatus(statusEl, '✓ suppression window created — expires ' + new Date(expiresAt).toLocaleString(), 'text-xs text-emerald-400');
+        document.getElementById('supp-secret').value = '';
+        loadSuppression();
       } catch (err) {
-        statusEl.textContent = '✗ ' + err.message;
-        statusEl.className = 'text-xs text-rose-400';
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
+      }
+    }
+
+    document.querySelectorAll('.supp-preset').forEach(btn => {
+      btn.addEventListener('click', () => createSuppression(parseInt(btn.dataset.hours, 10)));
+    });
+    document.getElementById('supp-create').addEventListener('click', () => createSuppression(null));
+
+    document.getElementById('supp-end').addEventListener('click', async function () {
+      const statusEl = document.getElementById('supp-status');
+      try {
+        const res = await fetch('/api/v1/suppression/end', { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        setStatus(statusEl, '⏹ suppression ended (' + body.disabled + ' rule(s) disabled)', 'text-xs text-emerald-400');
+        loadSuppression();
+      } catch (err) {
+        setStatus(statusEl, '✗ ' + err.message, 'text-xs text-rose-400');
       }
     });
 
-    loadSettings();
+    async function toggleRule(id, enabled) {
+      try {
+        await fetch('/api/v1/suppression/rules/' + encodeURIComponent(id) + '/toggle', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: enabled })
+        });
+        loadSuppression();
+      } catch (err) { /* best effort */ }
+    }
+
+    async function deleteRule(id) {
+      try {
+        await fetch('/api/v1/suppression/rules/' + encodeURIComponent(id), { method: 'DELETE' });
+        loadSuppression();
+      } catch (err) { /* best effort */ }
+    }
+
+    /* ── init ───────────────────────────────────────────────────────── */
+    (function init() {
+      let saved = 'enforcement';
+      try { saved = localStorage.getItem('mg-settings-tab') || 'enforcement'; } catch (e) {}
+      switchTab(saved);
+      loadSettings();
+      loadApiKeys();
+      loadSuppression();
+      setInterval(loadSuppression, 15000); // keep the active banner live
+    })();
   </script>
 </body>
 </html>

@@ -39,14 +39,38 @@ func ParseMode(s string) Mode {
 	}
 }
 
+// StatusListener is notified whenever an actor's effective status changes
+// (detection handling, policy re-evaluation, manual override). The v1.2.0
+// SIEM forwarder subscribes to emit honeypot-route events.
+type StatusListener func(d model.Detection, status string)
+
 // Engine applies the configured action to confirmed detections.
 type Engine struct {
-	mu        sync.Mutex
-	mode      Mode
-	store     store.StateStore
-	mapWriter *MapWriter
-	webhook   *Webhook
-	logf      func(format string, args ...any)
+	mu             sync.Mutex
+	mode           Mode
+	store          store.StateStore
+	mapWriter      *MapWriter
+	webhook        *Webhook
+	cf             *CloudflarePusher
+	statusListener StatusListener
+	logf           func(format string, args ...any)
+}
+
+// SetStatusListener registers a status-change callback (nil to disable).
+func (e *Engine) SetStatusListener(fn StatusListener) {
+	e.mu.Lock()
+	e.statusListener = fn
+	e.mu.Unlock()
+}
+
+// notifyStatus invokes the status listener, if any.
+func (e *Engine) notifyStatus(d model.Detection, status string) {
+	e.mu.Lock()
+	fn := e.statusListener
+	e.mu.Unlock()
+	if fn != nil {
+		fn(d, status)
+	}
 }
 
 // NewEngine wires the reactor. mapPath is the file regenerated on every
@@ -105,6 +129,35 @@ func (e *Engine) Webhook() *Webhook {
 	return e.webhook
 }
 
+// SetCloudflare configures (or, with empty credentials, disables) the
+// Cloudflare IP-list edge pusher.
+func (e *Engine) SetCloudflare(token, accountID, listID string) {
+	e.mu.Lock()
+	if token == "" && accountID == "" && listID == "" {
+		e.cf = nil
+	} else {
+		e.cf = NewCloudflarePusher(token, accountID, listID)
+	}
+	e.mu.Unlock()
+}
+
+// Cloudflare returns the current pusher (may be nil/disabled).
+func (e *Engine) Cloudflare() *CloudflarePusher {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cf
+}
+
+// CloudflareConfig returns the current pusher credentials.
+func (e *Engine) CloudflareConfig() (token, accountID, listID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cf == nil {
+		return "", "", ""
+	}
+	return e.cf.Token, e.cf.AccountID, e.cf.ListID
+}
+
 // ApplyPolicy re-evaluates every persisted actor against the current mode and
 // the given detection threshold, then regenerates the actor map immediately.
 //
@@ -152,6 +205,10 @@ func (e *Engine) ApplyPolicy(threshold int, syncStatus func(actorKey, status str
 			if syncStatus != nil {
 				syncStatus(a.Key, status)
 			}
+			e.notifyStatus(model.Detection{
+				ActorKey: a.Key, Score: a.Score, Status: status,
+				IPs: a.IPs, Confirmed: a.Confirmed, Timestamp: time.Now().UTC(),
+			}, status)
 		}
 	}
 
@@ -185,9 +242,11 @@ func (e *Engine) ApplyManualAction(actorKey, action string) (string, error) {
 	}
 
 	e.mu.Lock()
+	score := 0
 	if e.store != nil {
 		if a, ok := e.store.GetActor(actorKey); ok {
 			a.Status = status
+			score = a.Score
 			_ = e.store.UpsertActor(a)
 		}
 		if actors, err := e.store.ListActors(); err == nil {
@@ -199,6 +258,9 @@ func (e *Engine) ApplyManualAction(actorKey, action string) (string, error) {
 	e.mu.Unlock()
 
 	e.logf("reactor: manual action %q on actor %s… → %s", action, trunc(actorKey, 12), status)
+	e.notifyStatus(model.Detection{
+		ActorKey: actorKey, Score: score, Status: status, Timestamp: time.Now().UTC(),
+	}, status)
 	return status, nil
 }
 
@@ -238,9 +300,14 @@ func (e *Engine) Handle(d model.Detection) {
 	}
 	e.mu.Unlock()
 
-	e.logf("reactor: actor %s… mode=%s status=%s score=%d", trunc(d.ActorKey, 12), mode, status, d.Score)
+	e.logf("reactor: actor %s… mode=%s status=%s score=%d%s",
+		trunc(d.ActorKey, 12), mode, status, d.Score, suppressedSuffix(d))
+	e.notifyStatus(d, status)
 
-	if e.webhook != nil && e.webhook.Enabled() {
+	// Suppressed detections (authorized red-team drills, v1.3.0) keep
+	// internal enforcement state but mute every EXTERNAL integration:
+	// signed webhooks and the Cloudflare edge push.
+	if e.webhook != nil && e.webhook.Enabled() && !d.Suppressed {
 		go func(det model.Detection) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -248,6 +315,23 @@ func (e *Engine) Handle(d model.Detection) {
 				e.logf("reactor: webhook dispatch failed: %v", err)
 			}
 		}(d)
+	}
+
+	// Edge push: confirmed malicious / honeypotted actors are pushed to the
+	// Cloudflare IP list (when configured) so enforcement happens upstream.
+	e.mu.Lock()
+	cf := e.cf
+	e.mu.Unlock()
+	if cf != nil && cf.Enabled() && !d.Suppressed &&
+		(status == model.StatusBlocked || status == model.StatusHoneypot) {
+		go func(det model.Detection, pusher *CloudflarePusher) {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			comment := fmt.Sprintf("miragegate actor %s score=%d", trunc(det.ActorKey, 12), det.Score)
+			for _, err := range pusher.PushIPs(ctx, det.IPs, comment) {
+				e.logf("reactor: cloudflare push: %v", err)
+			}
+		}(d, cf)
 	}
 }
 
@@ -348,4 +432,11 @@ func trunc(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+func suppressedSuffix(d model.Detection) string {
+	if d.Suppressed {
+		return " [SUPPRESSED: " + d.SuppressionLabel + "]"
+	}
+	return ""
 }

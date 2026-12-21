@@ -60,7 +60,43 @@ CREATE TABLE IF NOT EXISTS settings (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+	username      TEXT PRIMARY KEY,
+	password_hash TEXT NOT NULL,
+	created_at    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS api_keys (
+	id           TEXT PRIMARY KEY,
+	name         TEXT NOT NULL,
+	key_hash     TEXT NOT NULL UNIQUE,
+	key_prefix   TEXT NOT NULL,
+	created_at   TEXT NOT NULL,
+	last_used_at TEXT,
+	revoked      INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS suppression_rules (
+	id            TEXT PRIMARY KEY,
+	label         TEXT NOT NULL,
+	enabled       INTEGER NOT NULL DEFAULT 1,
+	mode          TEXT NOT NULL DEFAULT 'mute_alerts',
+	cidr_list     TEXT NOT NULL DEFAULT '',
+	header_secret TEXT NOT NULL DEFAULT '',
+	expires_at    TEXT,
+	created_at    TEXT NOT NULL
+);
 `
+
+// v1.3.0 migrations: columns added to tables created by earlier versions.
+var sqliteMigrations = map[string]map[string]string{
+	"actors": {
+		"suppressed":        "INTEGER NOT NULL DEFAULT 0",
+		"suppression_label": "TEXT NOT NULL DEFAULT ''",
+	},
+	"events": {
+		"suppressed":        "INTEGER NOT NULL DEFAULT 0",
+		"suppression_label": "TEXT NOT NULL DEFAULT ''",
+	},
+}
 
 // NewSQLite opens (creating if necessary) the SQLite cold store at path.
 // path ":memory:" is supported for tests. WAL + synchronous=NORMAL pragmas
@@ -107,7 +143,51 @@ func NewSQLite(path string, window time.Duration) (*SQLiteStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
+	for table, cols := range sqliteMigrations {
+		if err := ensureColumns(db, table, cols); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("store: migrate %s: %w", table, err)
+		}
+	}
 	return &SQLiteStore{db: db, hot: NewHotCache(window)}, nil
+}
+
+// ensureColumns adds any missing columns to a table (idempotent, used for
+// schema migrations on databases created by earlier releases).
+func ensureColumns(db *sql.DB, table string, cols map[string]string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool)
+	for rows.Next() {
+		var (
+			cid         int
+			name, ctype string
+			notnull     int
+			dflt        sql.NullString
+			pk          int
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for name, decl := range cols {
+		if existing[name] {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + name + " " + decl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // JournalMode reports the active journal mode (tests assert it is "wal").
@@ -130,9 +210,13 @@ func (s *SQLiteStore) UpsertActor(a *model.Actor) error {
 	if a.Confirmed {
 		conf = 1
 	}
+	supp := 0
+	if a.Suppressed {
+		supp = 1
+	}
 	_, err = s.db.Exec(`
-		INSERT INTO actors (key, first_seen, last_seen, score, status, ips, event_count, confirmed, factors)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO actors (key, first_seen, last_seen, score, status, ips, event_count, confirmed, factors, suppressed, suppression_label)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(key) DO UPDATE SET
 			last_seen=excluded.last_seen,
 			score=excluded.score,
@@ -140,15 +224,16 @@ func (s *SQLiteStore) UpsertActor(a *model.Actor) error {
 			ips=excluded.ips,
 			event_count=excluded.event_count,
 			confirmed=excluded.confirmed,
-			factors=excluded.factors`,
+			factors=excluded.factors,
+			suppressed=excluded.suppressed,
+			suppression_label=excluded.suppression_label`,
 		a.Key, a.FirstSeen.UTC().Format(time.RFC3339Nano), a.LastSeen.UTC().Format(time.RFC3339Nano),
-		a.Score, a.Status, string(ips), a.EventCount, conf, string(factors))
+		a.Score, a.Status, string(ips), a.EventCount, conf, string(factors), supp, a.SuppressionLabel)
 	return err
 }
 
 func (s *SQLiteStore) GetActor(key string) (*model.Actor, bool) {
-	row := s.db.QueryRow(`SELECT key, first_seen, last_seen, score, status, ips, event_count, confirmed, factors
-		FROM actors WHERE key = ?`, key)
+	row := s.db.QueryRow(actorSelectSQL+` FROM actors WHERE key = ?`, key)
 	a, err := scanActor(row)
 	if err != nil {
 		return nil, false
@@ -156,8 +241,10 @@ func (s *SQLiteStore) GetActor(key string) (*model.Actor, bool) {
 	return a, true
 }
 
+const actorSelectSQL = `SELECT key, first_seen, last_seen, score, status, ips, event_count, confirmed, factors, suppressed, suppression_label`
+
 func (s *SQLiteStore) ListActors() ([]model.Actor, error) {
-	rows, err := s.db.Query(`SELECT key, first_seen, last_seen, score, status, ips, event_count, confirmed, factors
+	rows, err := s.db.Query(actorSelectSQL + `
 		FROM actors ORDER BY score DESC, last_seen DESC`)
 	if err != nil {
 		return nil, err
@@ -184,15 +271,17 @@ func scanActor(sc scanner) (*model.Actor, error) {
 		firstSeen, lastSeen  string
 		factorsJSON, ipsJSON string
 		conf                 int
+		supp                 int
 	)
 	err := sc.Scan(&a.Key, &firstSeen, &lastSeen, &a.Score, &a.Status, &ipsJSON,
-		&a.EventCount, &conf, &factorsJSON)
+		&a.EventCount, &conf, &factorsJSON, &supp, &a.SuppressionLabel)
 	if err != nil {
 		return nil, err
 	}
 	a.FirstSeen, _ = time.Parse(time.RFC3339Nano, firstSeen)
 	a.LastSeen, _ = time.Parse(time.RFC3339Nano, lastSeen)
 	a.Confirmed = conf == 1
+	a.Suppressed = supp == 1
 	_ = json.Unmarshal([]byte(ipsJSON), &a.IPs)
 	_ = json.Unmarshal([]byte(factorsJSON), &a.Factors)
 	return &a, nil
@@ -202,11 +291,15 @@ func (s *SQLiteStore) AddEvent(actorKey string, e model.RequestEvent) error {
 	if e.ID == "" {
 		e.ID = model.NewID()
 	}
+	supp := 0
+	if e.Suppressed {
+		supp = 1
+	}
 	_, err := s.db.Exec(`
-		INSERT OR REPLACE INTO events (id, actor_key, ts, ip, method, path, query, status_code, user_agent, source, raw)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		INSERT OR REPLACE INTO events (id, actor_key, ts, ip, method, path, query, status_code, user_agent, source, raw, suppressed, suppression_label)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		e.ID, actorKey, e.Timestamp.UTC().Format(time.RFC3339Nano), e.SourceIP,
-		e.Method, e.Path, e.Query, e.StatusCode, e.UserAgent, e.Source, e.Raw)
+		e.Method, e.Path, e.Query, e.StatusCode, e.UserAgent, e.Source, e.Raw, supp, e.SuppressionLabel)
 	return err
 }
 
@@ -214,7 +307,7 @@ func (s *SQLiteStore) RecentEvents(actorKey string, limit int) ([]model.RequestE
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.Query(`SELECT id, ts, source, ip, method, path, query, status_code, user_agent, raw
+	rows, err := s.db.Query(`SELECT id, ts, source, ip, method, path, query, status_code, user_agent, raw, suppressed, suppression_label
 		FROM events WHERE actor_key = ? ORDER BY ts DESC LIMIT ?`, actorKey, limit)
 	if err != nil {
 		return nil, err
@@ -223,18 +316,111 @@ func (s *SQLiteStore) RecentEvents(actorKey string, limit int) ([]model.RequestE
 	var out []model.RequestEvent
 	for rows.Next() {
 		var (
-			e       model.RequestEvent
-			ts, raw string
+			e    model.RequestEvent
+			ts   string
+			raw  string
+			supp int
 		)
 		if err := rows.Scan(&e.ID, &ts, &e.Source, &e.SourceIP, &e.Method, &e.Path,
-			&e.Query, &e.StatusCode, &e.UserAgent, &raw); err != nil {
+			&e.Query, &e.StatusCode, &e.UserAgent, &raw, &supp, &e.SuppressionLabel); err != nil {
 			return nil, err
 		}
 		e.Timestamp, _ = time.Parse(time.RFC3339Nano, ts)
 		e.Raw = raw
+		e.Suppressed = supp == 1
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// ── red-team suppression rules (v1.3.0) ──────────────────────────────────
+
+func (s *SQLiteStore) CreateSuppressionRule(rec *model.SuppressionRule) error {
+	var expires any
+	if rec.ExpiresAt != nil {
+		expires = rec.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
+	enabled := 0
+	if rec.Enabled {
+		enabled = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO suppression_rules
+		(id, label, enabled, mode, cidr_list, header_secret, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Label, enabled, rec.Mode, rec.CIDRList, rec.HeaderSecret,
+		expires, rec.CreatedAt.UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLiteStore) ListSuppressionRules() ([]model.SuppressionRule, error) {
+	rows, err := s.db.Query(`SELECT id, label, enabled, mode, cidr_list, header_secret, expires_at, created_at
+		FROM suppression_rules ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.SuppressionRule
+	for rows.Next() {
+		rec, err := scanSuppressionRule(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *rec)
+	}
+	return out, rows.Err()
+}
+
+func scanSuppressionRule(sc scanner) (*model.SuppressionRule, error) {
+	var (
+		rec     model.SuppressionRule
+		enabled int
+		expires any // NULL when the rule has no expiry
+		created string
+	)
+	err := sc.Scan(&rec.ID, &rec.Label, &enabled, &rec.Mode, &rec.CIDRList,
+		&rec.HeaderSecret, &expires, &created)
+	if err != nil {
+		return nil, err
+	}
+	rec.Enabled = enabled == 1
+	if s, ok := expires.(string); ok && s != "" {
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			rec.ExpiresAt = &t
+		}
+	}
+	rec.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	return &rec, nil
+}
+
+func (s *SQLiteStore) UpdateSuppressionRule(rec *model.SuppressionRule) error {
+	var expires any
+	if rec.ExpiresAt != nil {
+		expires = rec.ExpiresAt.UTC().Format(time.RFC3339Nano)
+	}
+	enabled := 0
+	if rec.Enabled {
+		enabled = 1
+	}
+	_, err := s.db.Exec(`UPDATE suppression_rules SET
+		label=?, enabled=?, mode=?, cidr_list=?, header_secret=?, expires_at=? WHERE id=?`,
+		rec.Label, enabled, rec.Mode, rec.CIDRList, rec.HeaderSecret, expires, rec.ID)
+	return err
+}
+
+func (s *SQLiteStore) DeleteSuppressionRule(id string) error {
+	_, err := s.db.Exec(`DELETE FROM suppression_rules WHERE id = ?`, id)
+	return err
+}
+
+// PruneEventsBefore deletes events older than cutoff. Bundles are untouched.
+func (s *SQLiteStore) PruneEventsBefore(cutoff time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM events WHERE ts < ?`,
+		cutoff.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 func (s *SQLiteStore) SaveBundle(b *model.EvidenceBundle) error {
@@ -295,6 +481,113 @@ func (s *SQLiteStore) GetSetting(key string) (string, bool) {
 func (s *SQLiteStore) SetSetting(key, value string) error {
 	_, err := s.db.Exec(`INSERT INTO settings (key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// ── auth: users ──────────────────────────────────────────────────────────
+
+func (s *SQLiteStore) CreateUser(username, passwordHash string) error {
+	_, err := s.db.Exec(`INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`,
+		username, passwordHash, time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+func (s *SQLiteStore) GetUser(username string) (*model.UserRecord, bool) {
+	var (
+		u       model.UserRecord
+		created string
+	)
+	err := s.db.QueryRow(`SELECT username, password_hash, created_at FROM users WHERE username = ?`,
+		username).Scan(&u.Username, &u.PasswordHash, &created)
+	if err != nil {
+		return nil, false
+	}
+	u.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	return &u, true
+}
+
+func (s *SQLiteStore) CountUsers() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+func (s *SQLiteStore) UpdateUserPassword(username, passwordHash string) error {
+	_, err := s.db.Exec(`UPDATE users SET password_hash = ? WHERE username = ?`, passwordHash, username)
+	return err
+}
+
+// ── auth: API keys ───────────────────────────────────────────────────────
+
+func (s *SQLiteStore) CreateAPIKey(rec *model.APIKeyRecord) error {
+	var lastUsed any
+	if rec.LastUsedAt != nil {
+		lastUsed = rec.LastUsedAt.UTC().Format(time.RFC3339Nano)
+	}
+	revoked := 0
+	if rec.Revoked {
+		revoked = 1
+	}
+	_, err := s.db.Exec(`INSERT INTO api_keys (id, name, key_hash, key_prefix, created_at, last_used_at, revoked)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		rec.ID, rec.Name, rec.KeyHash, rec.KeyPrefix,
+		rec.CreatedAt.UTC().Format(time.RFC3339Nano), lastUsed, revoked)
+	return err
+}
+
+func (s *SQLiteStore) GetAPIKeyByHash(keyHash string) (*model.APIKeyRecord, bool) {
+	return s.scanAPIKey(s.db.QueryRow(
+		`SELECT id, name, key_hash, key_prefix, created_at, last_used_at, revoked FROM api_keys WHERE key_hash = ?`,
+		keyHash))
+}
+
+func (s *SQLiteStore) ListAPIKeys() ([]model.APIKeyRecord, error) {
+	rows, err := s.db.Query(`SELECT id, name, key_hash, key_prefix, created_at, last_used_at, revoked
+		FROM api_keys ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.APIKeyRecord
+	for rows.Next() {
+		rec, ok := s.scanAPIKey(rows)
+		if !ok {
+			continue
+		}
+		out = append(out, *rec)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLiteStore) scanAPIKey(sc scanner) (*model.APIKeyRecord, bool) {
+	var (
+		rec      model.APIKeyRecord
+		created  string
+		lastUsed sql.NullString
+		revoked  int
+	)
+	err := sc.Scan(&rec.ID, &rec.Name, &rec.KeyHash, &rec.KeyPrefix, &created, &lastUsed, &revoked)
+	if err != nil {
+		return nil, false
+	}
+	rec.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	if lastUsed.Valid && lastUsed.String != "" {
+		if t, err := time.Parse(time.RFC3339Nano, lastUsed.String); err == nil {
+			rec.LastUsedAt = &t
+		}
+	}
+	rec.Revoked = revoked == 1
+	return &rec, true
+}
+
+func (s *SQLiteStore) SetAPIKeyLastUsed(id string, at time.Time) error {
+	_, err := s.db.Exec(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`,
+		at.UTC().Format(time.RFC3339Nano), id)
+	return err
+}
+
+func (s *SQLiteStore) RevokeAPIKey(id string) error {
+	_, err := s.db.Exec(`UPDATE api_keys SET revoked = 1 WHERE id = ?`, id)
 	return err
 }
 

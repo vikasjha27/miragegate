@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MirageGate — Sign in</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-200 min-h-screen grid place-items-center px-4">
+
+  <div class="w-full max-w-sm">
+    <div class="flex items-center justify-center gap-3 mb-8">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 to-fuchsia-600 grid place-items-center font-black text-slate-950 text-lg">M</div>
+      <div>
+        <div class="text-lg font-semibold tracking-tight leading-none">MirageGate</div>
+        <div class="text-[10px] text-slate-500 leading-none mt-1">cross-IP actor correlation · behavioral scoring</div>
+      </div>
+    </div>
+
+    <form id="login-form" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+      <div>
+        <label for="username" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" required autofocus
+               class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+      </div>
+      <div>
+        <label for="password" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required
+               class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500/50" />
+      </div>
+      <p id="login-error" class="hidden text-xs text-rose-400"></p>
+      <button type="submit" id="login-btn"
+              class="w-full px-4 py-2 rounded-lg text-sm font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/25 transition-colors">
+        Sign in
+      </button>
+      <p class="text-[10px] text-slate-600 text-center">
+        Sessions are HttpOnly · SameSite=Strict · 12h sliding. Logins are rate limited (5/min per IP).
+      </p>
+    </form>
+
+    <p class="text-center text-[10px] text-slate-700 mt-6">defensive tooling — authorized use only</p>
+  </div>
+
+  <script>
+    // Where to send the user after login (only same-site absolute paths).
+    function safeNext() {
+      const n = new URLSearchParams(window.location.search).get('next') || '/';
+      return (n.startsWith('/') && !n.startsWith('//')) ? n : '/';
+    }
+
+    document.getElementById('login-form').addEventListener('submit', async function (e) {
+      e.preventDefault();
+      const errEl = document.getElementById('login-error');
+      const btn = document.getElementById('login-btn');
+      errEl.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = 'Signing in…';
+      try {
+        const res = await fetch('/api/v1/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('username').value,
+            password: document.getElementById('password').value
+          })
+        });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok) {
+          window.location.href = safeNext();
+          return;
+        }
+        if (res.status === 429) {
+          errEl.textContent = 'Too many failed attempts — wait ' +
+            (body.retry_after_s || 60) + 's and try again.';
+        } else {
+          errEl.textContent = body.error || 'Sign-in failed.';
+        }
+        errEl.classList.remove('hidden');
+      } catch (err) {
+        errEl.textContent = 'Network error: ' + err.message;
+        errEl.classList.remove('hidden');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sign in';
+      }
+    });
+  </script>
+</body>
+</html>

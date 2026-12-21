@@ -14,16 +14,28 @@ has no functional value — its only job is to *announce itself the moment an at
 uses it*. Every canary is **unique per attacker session** (keyed by the client IP as
 resolved through your trusted edge), so a leak is attributable to an exact interaction.
 
+### v1.3.0 polymorphic-secrets policy
+
+Every attacker-visible value is a **realistic, high-entropy production secret
+with zero static prefixes**. Automated decoy-detection scanners fingerprint
+honeypots on recognizable markers (`canary-`, `mirage-`, HTML comments naming
+the trap, `X-Canary` headers, marker fields in OpenAPI extensions) — so none
+exist anymore. The **leaked value itself is the canary**: any harvest + reuse
+trips the HIGH alert, indistinguishably from a real breach. A regression test
+sweeps every response body and header for marker strings
+(`honeypot/test_app.py::TestNoStaticMarkersSweep`); keep it green when adding
+decoy endpoints.
+
 ### Canary taxonomy (what the decoys embed)
 
 | Canary | Where it appears | Example shape |
 |---|---|---|
-| `canary_id` | `/.env` (`MG_INTERNAL_CANARY`), `/.git/config` remote URL, OpenAPI `x-mg-canary` extensions, GraphQL `extensions.canary` | `mg-canary-3f9a…` (32 hex) |
-| AWS-key-shaped key | `/.env` (`AWS_ACCESS_KEY_ID`) | `AKIA` + 16 uppercase alphanumerics |
-| Fake JWT | `/.env` (`ADMIN_SESSION_JWT`) | structurally valid HS256 JWT; `canary` claim carries the session canary |
-| DB connection string | `/.env` (`DATABASE_URL`) | `postgres://decoy_user:<canary_id>@db.internal:5432/production` |
+| `trace_id` | JWT `sid` claim, `/.git/config` remote URL token, XML-RPC faultString, WP gravatar hashes, `X-Request-Id` | opaque 32-hex — indistinguishable from any production trace id |
+| AWS-key-shaped key | `/.env` (`AWS_ACCESS_KEY_ID`), `/actuator/env` | `AKIA` + 16 uppercase alphanumerics |
+| Session JWT | `/.env` (`ADMIN_SESSION_JWT`) | structurally valid HS256 JWT; production-realistic claims (`iss: https://idp.internal.example`, `aud: api.internal`, `sid` = trace id) |
+| DB password | `/.env` (`DATABASE_URL`), `/wp-config.php` (`DB_PASSWORD`), `/actuator/env` | strong 32-hex password — the **same value** across all three surfaces (one coherent story) |
 | Callback URL trap | any canary used as a URL | `ANY /canary/{token}` → **HIGH alert** |
-| Static credential | `/.env` (`INTERNAL_ADMIN_TOKEN`) | `CANARY_CREDENTIAL` env value |
+| Static credential | `/.env` (`INTERNAL_ADMIN_TOKEN`) | `CANARY_CREDENTIAL` env value (48-hex, prefix-less) |
 
 ### Lifecycle
 
@@ -41,9 +53,10 @@ Detection points in `honeypot/app.py`:
 - **Body scans** — `/api/v1/internal/*`, `/graphql`, and the LLM decoys scan up to
   64 KiB of request body for canary values.
 - **`/canary/{token}` trap** — any request to a canary-shaped URL path. Matching
-  requires exact equality or ≥8-char substring overlap so garbage probes can't
-  false-positive. The response is deliberately innocuous (`{"status":"delivered"}`) —
-  the honeypot never reveals it is a trap.
+  requires exact equality or ≥16-char substring overlap (real leaked secrets are
+  never short) so random hex probes can't false-positive. The response is
+  deliberately innocuous (`{"status":"delivered"}`) — the honeypot never reveals
+  it is a trap.
 
 ### What an alert means (and doesn't)
 

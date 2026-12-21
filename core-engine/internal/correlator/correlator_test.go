@@ -594,6 +594,82 @@ func TestAttachHoneypotEventLinksToSession(t *testing.T) {
 	}
 }
 
+func TestHoneypotTelemetryRetryLinksLateLogSession(t *testing.T) {
+	// Shorten the retry window for the test.
+	old := honeypotLinkRetry
+	honeypotLinkRetry = 100 * time.Millisecond
+	t.Cleanup(func() { honeypotLinkRetry = old })
+
+	st, _ := newTestStore(t)
+	corr := New(st, WithThreshold(200))
+
+	const lateIP = "203.0.113.50"
+
+	// Honeypot telemetry arrives BEFORE the access log line is ingested
+	// (the real-world race: callbacks travel faster than log tailing).
+	corr.AttachHoneypotEvent(lateIP, "python-requests/2.31.0", "GET", "/.env", time.Now().UTC())
+
+	// A moment later the log line lands with a DIFFERENT client fingerprint.
+	time.Sleep(30 * time.Millisecond)
+	corr.Ingest(model.RequestEvent{
+		ID: model.NewID(), Timestamp: time.Now().UTC(), Source: model.SourceNginx,
+		SourceIP: lateIP, Method: "GET", Path: "/.env", StatusCode: 404,
+		UserAgent: "curl/8.4.0",
+	})
+
+	// After the retry window the telemetry must have linked to the LOG
+	// session — no phantom synthetic actor.
+	time.Sleep(250 * time.Millisecond)
+	corr.Wait()
+
+	sessions := corr.ListSessions()
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1 (telemetry must link to the late log session):\n%+v",
+			len(sessions), sessions)
+	}
+	key := sessions[0].Key
+	if sessions[0].EventCount != 2 {
+		t.Errorf("event_count = %d, want 2 (log + telemetry)", sessions[0].EventCount)
+	}
+	detail, _ := corr.SessionDetail(key)
+	phases := []string{}
+	for _, e := range detail.Timeline {
+		phases = append(phases, e.Phase)
+	}
+	hasTrap := false
+	for _, p := range phases {
+		if p == PhaseTrap {
+			hasTrap = true
+		}
+	}
+	if !hasTrap {
+		t.Errorf("telemetry not attached as trap phase: %v", phases)
+	}
+}
+
+func TestHoneypotTelemetrySyntheticFallback(t *testing.T) {
+	old := honeypotLinkRetry
+	honeypotLinkRetry = 20 * time.Millisecond
+	t.Cleanup(func() { honeypotLinkRetry = old })
+
+	st, _ := newTestStore(t)
+	corr := New(st, WithThreshold(200))
+
+	// No log line will ever arrive for this IP → after the backoff attempts
+	// (20+40+80ms) the synthetic session fallback applies.
+	corr.AttachHoneypotEvent("203.0.113.77", "curl/8.4.0", "GET", "/admin", time.Now().UTC())
+	time.Sleep(400 * time.Millisecond)
+	corr.Wait()
+
+	sessions := corr.ListSessions()
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %d, want 1 synthetic fallback", len(sessions))
+	}
+	if sessions[0].EventCount != 1 {
+		t.Errorf("event_count = %d, want 1", sessions[0].EventCount)
+	}
+}
+
 func TestCanaryAlertsCounterPersists(t *testing.T) {
 	st, _ := newTestStore(t)
 	corr := New(st, WithThreshold(75))
@@ -613,6 +689,75 @@ func TestCanaryAlertsCounterPersists(t *testing.T) {
 	corr2 := New(st, WithThreshold(75))
 	if got := corr2.CanaryAlerts(); got != 2 {
 		t.Errorf("restored CanaryAlerts = %d, want 2", got)
+	}
+}
+
+// ── trusted allowlist ────────────────────────────────────────────────────
+
+func TestAllowlistBypassesCorrelation(t *testing.T) {
+	st, _ := newTestStore(t)
+	corr := New(st, WithThreshold(200))
+
+	// Default allowlist is loopback.
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+
+	// Health-check style traffic from loopback must not create actors.
+	corr.Ingest(withIP(evt(0, base, "GET", "/healthz", "", ""), "127.0.0.1"))
+	corr.Ingest(withIP(evt(0, base.Add(time.Second), "GET", "/.env", "", ""), "127.0.0.1"))
+	corr.Ingest(withIP(evt(0, base.Add(2*time.Second), "GET", "/.env", "", ""), "::1"))
+	if n := len(corr.ListSessions()); n != 0 {
+		t.Errorf("allowlisted events created %d sessions, want 0", n)
+	}
+	if corr.AllowlistBypasses() != 3 {
+		t.Errorf("bypasses = %d, want 3", corr.AllowlistBypasses())
+	}
+
+	// External traffic still correlates.
+	corr.Ingest(evt(0, base.Add(3*time.Second), "GET", "/.env", "", ""))
+	if n := len(corr.ListSessions()); n != 1 {
+		t.Errorf("external events created %d sessions, want 1", n)
+	}
+}
+
+func TestSetAllowlistCustom(t *testing.T) {
+	st, _ := newTestStore(t)
+	corr := New(st, WithThreshold(200))
+
+	if err := corr.SetAllowlist([]string{"10.0.0.0/8", "192.168.1.5", "fd00::/8"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ip := range []string{"10.1.2.3", "192.168.1.5", "fd00::1"} {
+		if !corr.IsAllowlisted(ip) {
+			t.Errorf("%s should be allowlisted (bare IP / CIDR expansion)", ip)
+		}
+	}
+	if corr.IsAllowlisted("203.0.113.1") {
+		t.Error("external IP must not be allowlisted")
+	}
+	if corr.IsAllowlisted("not-an-ip") {
+		t.Error("garbage must not be allowlisted")
+	}
+
+	// Replacing the list drops the old entries.
+	if err := corr.SetAllowlist([]string{"172.16.0.0/12"}); err != nil {
+		t.Fatal(err)
+	}
+	if corr.IsAllowlisted("10.1.2.3") {
+		t.Error("old allowlist entry survived replacement")
+	}
+	if !corr.IsAllowlisted("172.20.1.1") {
+		t.Error("new allowlist entry missing")
+	}
+
+	// Invalid entries are rejected and leave the previous list intact.
+	if err := corr.SetAllowlist([]string{"999.1.1.0/24"}); err == nil {
+		t.Error("invalid CIDR should error")
+	}
+	if err := corr.SetAllowlist([]string{"nonsense"}); err == nil {
+		t.Error("invalid entry should error")
+	}
+	if !corr.IsAllowlisted("172.20.1.1") {
+		t.Error("failed update clobbered the allowlist")
 	}
 }
 

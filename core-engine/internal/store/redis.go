@@ -186,6 +186,49 @@ func (s *RedisStore) RecentEvents(actorKey string, limit int) ([]model.RequestEv
 	return out, nil
 }
 
+// PruneEventsBefore deletes events older than cutoff from every per-actor
+// list. Bundles are untouched (append-only forensic artifacts).
+func (s *RedisStore) PruneEventsBefore(cutoff time.Time) (int64, error) {
+	ctx := context.Background()
+	var deleted int64
+	var cursor uint64
+	for {
+		keys, next, err := s.rdb.Scan(ctx, cursor, "mg:events:*", 200).Result()
+		if err != nil {
+			return deleted, err
+		}
+		for _, key := range keys {
+			items, err := s.rdb.LRange(ctx, key, 0, -1).Result()
+			if err != nil {
+				continue
+			}
+			kept := make([]interface{}, 0, len(items))
+			for _, item := range items {
+				var e model.RequestEvent
+				if json.Unmarshal([]byte(item), &e) == nil && e.Timestamp.Before(cutoff) {
+					deleted++
+					continue
+				}
+				kept = append(kept, item)
+			}
+			pipe := s.rdb.Pipeline()
+			pipe.Del(ctx, key)
+			for _, item := range kept {
+				s, ok := item.(string)
+				if ok {
+					pipe.RPush(ctx, key, s)
+				}
+			}
+			_, _ = pipe.Exec(ctx)
+		}
+		cursor = next
+		if cursor == 0 {
+			break
+		}
+	}
+	return deleted, nil
+}
+
 func (s *RedisStore) SaveBundle(b *model.EvidenceBundle) error {
 	payload, err := json.Marshal(b)
 	if err != nil {
@@ -242,6 +285,205 @@ func (s *RedisStore) GetSetting(key string) (string, bool) {
 
 func (s *RedisStore) SetSetting(key, value string) error {
 	return s.rdb.HSet(context.Background(), "mg:settings", key, value).Err()
+}
+
+// ── auth: users ──────────────────────────────────────────────────────────
+
+func (s *RedisStore) userKey(username string) string { return "mg:user:" + username }
+
+func (s *RedisStore) CreateUser(username, passwordHash string) error {
+	u := model.UserRecord{
+		Username:     username,
+		PasswordHash: passwordHash,
+		CreatedAt:    time.Now().UTC(),
+	}
+	payload, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pipe := s.rdb.Pipeline()
+	pipe.SetNX(ctx, s.userKey(username), payload, 0)
+	pipe.SAdd(ctx, "mg:users", username)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) GetUser(username string) (*model.UserRecord, bool) {
+	data, err := s.rdb.Get(context.Background(), s.userKey(username)).Bytes()
+	if err != nil {
+		return nil, false
+	}
+	var u model.UserRecord
+	if err := json.Unmarshal(data, &u); err != nil {
+		return nil, false
+	}
+	return &u, true
+}
+
+func (s *RedisStore) CountUsers() (int, error) {
+	return int(s.rdb.SCard(context.Background(), "mg:users").Val()), nil
+}
+
+func (s *RedisStore) UpdateUserPassword(username, passwordHash string) error {
+	u, ok := s.GetUser(username)
+	if !ok {
+		return nil
+	}
+	u.PasswordHash = passwordHash
+	payload, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	return s.rdb.Set(context.Background(), s.userKey(username), payload, 0).Err()
+}
+
+// ── auth: API keys ───────────────────────────────────────────────────────
+//
+// Index layout: hash(record) → record JSON, id → key_hash, set(mg:apikeys)
+// of ids. The id index keeps list/revoke/last-used O(1) per key instead of
+// scanning the hash namespace.
+
+func (s *RedisStore) apiKeyHashKey(keyHash string) string { return "mg:apikey:hash:" + keyHash }
+
+func (s *RedisStore) apiKeyIDKey(id string) string { return "mg:apikey:id:" + id }
+
+func (s *RedisStore) CreateAPIKey(rec *model.APIKeyRecord) error {
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pipe := s.rdb.Pipeline()
+	pipe.Set(ctx, s.apiKeyHashKey(rec.KeyHash), payload, 0)
+	pipe.Set(ctx, s.apiKeyIDKey(rec.ID), rec.KeyHash, 0)
+	pipe.SAdd(ctx, "mg:apikeys", rec.ID)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) GetAPIKeyByHash(keyHash string) (*model.APIKeyRecord, bool) {
+	data, err := s.rdb.Get(context.Background(), s.apiKeyHashKey(keyHash)).Bytes()
+	if err != nil {
+		return nil, false
+	}
+	var rec model.APIKeyRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, false
+	}
+	return &rec, true
+}
+
+func (s *RedisStore) ListAPIKeys() ([]model.APIKeyRecord, error) {
+	ctx := context.Background()
+	ids, err := s.rdb.SMembers(ctx, "mg:apikeys").Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.APIKeyRecord, 0, len(ids))
+	for _, id := range ids {
+		rec, ok := s.apiKeyByID(id)
+		if !ok {
+			continue
+		}
+		out = append(out, *rec)
+	}
+	return out, nil
+}
+
+func (s *RedisStore) SetAPIKeyLastUsed(id string, at time.Time) error {
+	rec, ok := s.apiKeyByID(id)
+	if !ok {
+		return nil
+	}
+	rec.LastUsedAt = &at
+	return s.putAPIKey(rec)
+}
+
+func (s *RedisStore) RevokeAPIKey(id string) error {
+	rec, ok := s.apiKeyByID(id)
+	if !ok {
+		return nil
+	}
+	rec.Revoked = true
+	return s.putAPIKey(rec)
+}
+
+func (s *RedisStore) putAPIKey(rec *model.APIKeyRecord) error {
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return s.rdb.Set(context.Background(), s.apiKeyHashKey(rec.KeyHash), payload, 0).Err()
+}
+
+// apiKeyByID resolves an API key id to its record via the id→hash index.
+func (s *RedisStore) apiKeyByID(id string) (*model.APIKeyRecord, bool) {
+	hash, err := s.rdb.Get(context.Background(), s.apiKeyIDKey(id)).Bytes()
+	if err != nil {
+		return nil, false
+	}
+	return s.GetAPIKeyByHash(string(hash))
+}
+
+// ── red-team suppression rules (v1.3.0) ──────────────────────────────────
+
+func (s *RedisStore) suppressionKey(id string) string { return "mg:suppression:" + id }
+
+func (s *RedisStore) CreateSuppressionRule(rec *model.SuppressionRule) error {
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pipe := s.rdb.Pipeline()
+	pipe.Set(ctx, s.suppressionKey(rec.ID), payload, 0)
+	pipe.SAdd(ctx, "mg:suppressions", rec.ID)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) ListSuppressionRules() ([]model.SuppressionRule, error) {
+	ctx := context.Background()
+	ids, err := s.rdb.SMembers(ctx, "mg:suppressions").Result()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.SuppressionRule, 0, len(ids))
+	for _, id := range ids {
+		data, err := s.rdb.Get(ctx, s.suppressionKey(id)).Bytes()
+		if err != nil {
+			continue
+		}
+		var rec model.SuppressionRule
+		if err := json.Unmarshal(data, &rec); err != nil {
+			continue
+		}
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (s *RedisStore) UpdateSuppressionRule(rec *model.SuppressionRule) error {
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	pipe := s.rdb.Pipeline()
+	pipe.Set(ctx, s.suppressionKey(rec.ID), payload, 0)
+	pipe.SAdd(ctx, "mg:suppressions", rec.ID)
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (s *RedisStore) DeleteSuppressionRule(id string) error {
+	ctx := context.Background()
+	pipe := s.rdb.Pipeline()
+	pipe.Del(ctx, s.suppressionKey(id))
+	pipe.SRem(ctx, "mg:suppressions", id)
+	_, err := pipe.Exec(ctx)
+	return err
 }
 
 func (s *RedisStore) RecordIP(actorKey, ip string, at time.Time) {

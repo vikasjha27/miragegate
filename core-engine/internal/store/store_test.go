@@ -204,6 +204,144 @@ func TestNewFromEnvUnknownDriver(t *testing.T) {
 	}
 }
 
+func TestPruneEventsBefore(t *testing.T) {
+	st, _ := NewSQLite(":memory:", 10*time.Minute)
+	defer st.Close()
+
+	now := time.Now().UTC()
+	// Three old events (2 days ago) + two fresh ones.
+	for i := 0; i < 3; i++ {
+		e := model.RequestEvent{
+			ID: model.NewID(), Timestamp: now.AddDate(0, 0, -2),
+			SourceIP: "203.0.113.1", Method: "GET", Path: "/old",
+		}
+		if err := st.AddEvent("actor-1", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		e := model.RequestEvent{
+			ID: model.NewID(), Timestamp: now,
+			SourceIP: "203.0.113.2", Method: "GET", Path: "/new",
+		}
+		if err := st.AddEvent("actor-1", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	deleted, err := st.PruneEventsBefore(now.AddDate(0, 0, -1))
+	if err != nil {
+		t.Fatalf("PruneEventsBefore: %v", err)
+	}
+	if deleted != 3 {
+		t.Errorf("deleted = %d, want 3", deleted)
+	}
+
+	remaining, err := st.RecentEvents("actor-1", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 2 {
+		t.Errorf("remaining = %d, want 2", len(remaining))
+	}
+
+	// Bundles are append-only forensic artifacts: pruning never touches them.
+	b := &model.EvidenceBundle{BundleID: "b1", ActorKey: "actor-1", SHA256: "x", GeneratedAt: now}
+	if err := st.SaveBundle(b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PruneEventsBefore(now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.GetBundle("b1"); !ok {
+		t.Error("evidence bundle was pruned — bundles must be immutable")
+	}
+}
+
+func TestAuthUsersRoundTrip(t *testing.T) {
+	st, _ := NewSQLite(":memory:", 10*time.Minute)
+	defer st.Close()
+
+	n, err := st.CountUsers()
+	if err != nil || n != 0 {
+		t.Fatalf("CountUsers = %d, %v", n, err)
+	}
+	if err := st.CreateUser("admin", "$2a$10$fakehash"); err != nil {
+		t.Fatal(err)
+	}
+	n, _ = st.CountUsers()
+	if n != 1 {
+		t.Errorf("CountUsers = %d after create", n)
+	}
+	u, ok := st.GetUser("admin")
+	if !ok || u.PasswordHash != "$2a$10$fakehash" {
+		t.Fatalf("GetUser = %+v,%v", u, ok)
+	}
+	if _, ok := st.GetUser("nobody"); ok {
+		t.Error("unknown user found")
+	}
+	if err := st.UpdateUserPassword("admin", "$2a$10$newhash"); err != nil {
+		t.Fatal(err)
+	}
+	u, _ = st.GetUser("admin")
+	if u.PasswordHash != "$2a$10$newhash" {
+		t.Errorf("password not updated: %+v", u)
+	}
+}
+
+func TestAuthAPIKeysRoundTrip(t *testing.T) {
+	st, _ := NewSQLite(":memory:", 10*time.Minute)
+	defer st.Close()
+
+	rec := &model.APIKeyRecord{
+		ID:        "key-1",
+		Name:      "soc-export",
+		KeyHash:   "hash-1",
+		KeyPrefix: "mgak_12345678…",
+		CreatedAt: time.Now().UTC().Truncate(time.Millisecond),
+	}
+	if err := st.CreateAPIKey(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := st.GetAPIKeyByHash("hash-1")
+	if !ok {
+		t.Fatal("GetAPIKeyByHash not found")
+	}
+	if got.Name != "soc-export" || got.Revoked || got.LastUsedAt != nil {
+		t.Errorf("record mismatch: %+v", got)
+	}
+	if !got.CreatedAt.Equal(rec.CreatedAt) {
+		t.Errorf("created_at round trip: %v vs %v", got.CreatedAt, rec.CreatedAt)
+	}
+
+	used := time.Now().UTC().Truncate(time.Millisecond)
+	if err := st.SetAPIKeyLastUsed("key-1", used); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetAPIKeyByHash("hash-1")
+	if got.LastUsedAt == nil || !got.LastUsedAt.Equal(used) {
+		t.Errorf("last_used not persisted: %+v", got.LastUsedAt)
+	}
+
+	list, err := st.ListAPIKeys()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListAPIKeys = %v, %v", list, err)
+	}
+
+	if err := st.RevokeAPIKey("key-1"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetAPIKeyByHash("hash-1")
+	if !got.Revoked {
+		t.Error("revoke not persisted")
+	}
+
+	if _, ok := st.GetAPIKeyByHash("nope"); ok {
+		t.Error("unknown hash found")
+	}
+}
+
 func TestParseRedisURLVariants(t *testing.T) {
 	cases := []struct {
 		in   string

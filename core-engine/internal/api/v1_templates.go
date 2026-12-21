@@ -6,6 +6,7 @@ package api
 import (
 	"fmt"
 	"html/template"
+	"strings"
 	"time"
 
 	"github.com/miragegate/miragegate/core-engine/internal/correlator"
@@ -48,6 +49,7 @@ var radarTmpl = template.Must(template.New("radar").Funcs(template.FuncMap{
 <tr class="border-t border-slate-800/70 hover:bg-slate-900/70 cursor-pointer transition-colors" onclick="showActor('{{.Key}}')">
   <td class="px-4 py-3">
     <div class="font-mono text-xs text-cyan-300">{{printf "%.16s" .Key}}…</div>
+    {{if .Suppressed}}<span class="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/30" title="Suppressed by suppression rule: {{.SuppressionLabel}} — authorized red-team drill; correlation and evidence still recorded, external alerts muted">🔇 SUPPRESSED</span>{{end}}
     <div class="text-[10px] text-slate-600 mt-0.5">click for forensic timeline</div>
   </td>
   <td class="px-4 py-3">{{riskBadge .Score}}</td>
@@ -94,6 +96,7 @@ var detailV1Tmpl = template.Must(template.New("detail-v1").Funcs(template.FuncMa
 	"classBadge":  classBadge,
 	"fmtDelta":    fmtDelta,
 	"payloadDiff": payloadDiff,
+	"curlFor":     curlFor,
 	"ts": func(t time.Time) string {
 		if t.IsZero() {
 			return "—"
@@ -111,6 +114,7 @@ var detailV1Tmpl = template.Must(template.New("detail-v1").Funcs(template.FuncMa
           {{riskBadge .Detail.Actor.Score}}
           {{actionBadge .Detail.Actor.Status}}
           {{if .Detail.Actor.Confirmed}}<span class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/30">⚡ canary-confirmed</span>{{end}}
+          {{if .Detail.Actor.Suppressed}}<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/30" title="Authorized red-team suppression — evidence recorded, external alerts muted">🔇 SUPPRESSED · {{.Detail.Actor.SuppressionLabel}}</span>{{end}}
         </div>
       </div>
       <div class="text-right shrink-0">
@@ -191,8 +195,14 @@ var detailV1Tmpl = template.Must(template.New("detail-v1").Funcs(template.FuncMa
             <td class="px-3 py-2 whitespace-nowrap">
               {{phaseBadge .Phase}}
               {{range .Classes}}{{classBadge .}}{{end}}
+              {{if .Suppressed}}<span class="ml-1 text-[9px] text-emerald-400" title="Red-team drill traffic ({{.SuppressionLabel}}) — alerts muted">🔇</span>{{end}}
             </td>
-            <td class="px-3 py-2 font-mono text-[11px] text-slate-400 max-w-[260px] break-all">{{if .Payload}}{{.Payload}}{{else}}—{{end}}</td>
+            <td class="px-3 py-2 font-mono text-[11px] text-slate-400 max-w-[260px] break-all">
+              {{if .Payload}}{{.Payload}}{{else}}—{{end}}
+              <button type="button" onclick="mgCopyCurl(this)" data-replay="{{curlFor .}}"
+                      class="ml-1 px-1.5 py-0.5 rounded text-[9px] border border-slate-700 text-slate-400 hover:text-cyan-300 hover:border-cyan-500/40 transition-colors whitespace-nowrap"
+                      title="Copy this request as cURL — inspect or safely replay the exact probe against an isolated target">⧉ cURL</button>
+            </td>
           </tr>
           {{end}}
         </tbody>
@@ -248,6 +258,20 @@ var detailV1Tmpl = template.Must(template.New("detail-v1").Funcs(template.FuncMa
       ⬇ Export STIX 2.1 IOC bundle
     </a>
   </div>
+</div>
+`))
+
+// factorsTmpl renders the telemetry summary bar: one chip per detection
+// factor with the number of live actors carrying it.
+var factorsTmpl = template.Must(template.New("factors").Parse(`
+<div class="flex flex-wrap items-center gap-2">
+  <span class="text-[11px] uppercase tracking-wider text-slate-500 mr-1">Telemetry — factor hits across {{.total}} actor(s)</span>
+  {{range .chips}}
+  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900 border border-slate-800 text-xs text-slate-300">
+    <span class="w-2 h-2 rounded-full {{.Color}}"></span>{{.Name}}
+    <b class="text-slate-100 font-mono">{{.Count}}</b>
+  </span>
+  {{end}}
 </div>
 `))
 
@@ -389,6 +413,31 @@ func payloadDiff(prev, curr string) template.HTML {
 			`<div class="text-slate-300 break-all">` + esc(prefix) +
 			`<span class="bg-emerald-500/15 text-emerald-300 rounded px-0.5">` + esc(currMid) + `</span>` +
 			esc(suffix) + `</div>`)
+}
+
+// curlFor renders a recorded timeline event as a "Copy as cURL" command for
+// forensic triage. The host is a TARGET placeholder (access logs don't carry
+// it); the original User-Agent and X-Forwarded-For are preserved so analysts
+// can inspect or safely replay the exact AI probe against an isolated target.
+func curlFor(t correlator.TimelineEntry) string {
+	url := "https://TARGET" + t.Path
+	if t.Query != "" {
+		url += "?" + t.Query
+	}
+	parts := []string{"curl -sS -X " + shellQuote(t.Method) + " " + shellQuote(url)}
+	if t.UserAgent != "" {
+		parts = append(parts, "-H "+shellQuote("User-Agent: "+t.UserAgent))
+	}
+	if t.SourceIP != "" {
+		parts = append(parts, "-H "+shellQuote("X-Forwarded-For: "+t.SourceIP))
+	}
+	parts = append(parts, "-H "+shellQuote("Accept: */*"))
+	return strings.Join(parts, " \\\n  ")
+}
+
+// shellQuote single-quotes a value for POSIX shells.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // groupMutations groups captured mutation samples per route (order of first

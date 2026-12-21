@@ -21,7 +21,18 @@
       </span>
       <span class="text-slate-600">|</span>
       <span class="text-slate-500 font-mono">:8080</span>
+      <span class="text-slate-600">|</span>
+      <button type="button" onclick="mgLogout()"
+              class="px-2.5 py-1 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent hover:border-slate-700 transition-colors"
+              title="Sign out">Logout</button>
     </div>
   </div>
 </header>
+<script>
+  function mgLogout() {
+    fetch('/logout', { method: 'POST', headers: { 'Accept': 'application/json' } })
+      .then(function () { window.location.href = '/login'; })
+      .catch(function () { window.location.href = '/login'; });
+  }
+</script>
 {{end}}

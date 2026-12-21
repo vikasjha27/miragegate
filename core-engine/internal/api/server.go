@@ -18,8 +18,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/miragegate/miragegate/core-engine/internal/auth"
 	"github.com/miragegate/miragegate/core-engine/internal/correlator"
+	"github.com/miragegate/miragegate/core-engine/internal/forwarder"
 	"github.com/miragegate/miragegate/core-engine/internal/model"
+	"github.com/miragegate/miragegate/core-engine/internal/notifier"
 	"github.com/miragegate/miragegate/core-engine/internal/reactor"
 	"github.com/miragegate/miragegate/core-engine/internal/store"
 	"github.com/miragegate/miragegate/core-engine/internal/web"
@@ -30,6 +33,9 @@ type Server struct {
 	Corr        *correlator.Correlator
 	Store       store.StateStore
 	Engine      *reactor.Engine
+	Auth        *auth.Manager
+	Forwarder   *forwarder.Forwarder
+	Notifier    *notifier.Notifier
 	ExportDir   string
 	CanaryToken string
 	WebFS       fs.FS
@@ -45,7 +51,7 @@ type pageData struct{ Active string }
 // Note: web.FS() is rooted at the assets directory, so patterns are bare
 // file names.
 var pageTemplates = template.Must(template.New("pages").ParseFS(web.FS(),
-	"navbar.html", "index.html", "settings.html"))
+	"navbar.html", "index.html", "settings.html", "login.html"))
 
 // renderPage executes one embedded page template with the navbar partial.
 func (s *Server) renderPage(w http.ResponseWriter, name, active string) {
@@ -58,48 +64,93 @@ func (s *Server) renderPage(w http.ResponseWriter, name, active string) {
 }
 
 // Routes builds the chi router.
+//
+// Protection model (v1.1.0):
+//
+//	open     /healthz (container healthcheck), /login, POST /logout,
+//	         /assets/* (static shells), POST /api/v1/honeypot-events
+//	         (X-Mirage-Secret authenticated)
+//	protected /, /settings, /exports/*, ALL /api/v1/* (except the two above)
+//	         and the legacy /api/* + /partials/* surfaces — via session
+//	         cookie or Authorization: Bearer <api_key>.
 func (s *Server) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, middleware.RealIP, middleware.Recoverer)
 
+	// ── open endpoints ──────────────────────────────────────────────────
 	r.Get("/healthz", s.handleHealth)
-	r.Get("/", s.handleIndex)
-	r.Get("/settings", s.handleSettingsPage)
+	r.Get("/login", s.handleLogin)
+	r.Post("/logout", s.handleLogout)
 	r.Handle("/assets/*", http.FileServerFS(s.webSub()))
 
-	// ── v1 REST + HTMX API ─────────────────────────────────────────────
+	// ── protected pages ─────────────────────────────────────────────────
+	r.With(s.authMiddleware).Get("/", s.handleIndex)
+	r.With(s.authMiddleware).Get("/settings", s.handleSettingsPage)
+	r.With(s.authMiddleware).Get("/exports/miragegate_actors.map", s.serveMap)
+
+	// ── v1 REST + HTMX API ──────────────────────────────────────────────
 	r.Route("/api/v1", func(r chi.Router) {
-		r.Get("/stats", s.v1Stats)
-		r.Get("/actors", s.v1Actors)
-		r.Get("/actors/{id}", s.v1ActorDetail)
-		r.Post("/actors/{id}/action", s.v1ActorAction)
-		r.Get("/actors/{id}/bundle", s.v1ActorBundleDownload)
-		r.Get("/settings", s.v1GetSettings)
-		r.Post("/settings", s.v1PostSettings)
+		// Open: JSON login (rate limited) + honeypot telemetry callback
+		// (the handler authenticates X-Mirage-Secret itself; never
+		// session-authenticated so the honeypot container needs no login).
+		r.Post("/auth/login", s.v1AuthLogin)
 		r.Post("/honeypot-events", s.v1HoneypotEvents)
-		r.Get("/export/stix/{actor_id}", s.v1ExportSTIX)
+
+		// Everything else requires a session or a Bearer API key.
+		r.Group(func(r chi.Router) {
+			r.Use(s.authMiddleware)
+			r.Get("/stats", s.v1Stats)
+			r.Get("/graph", s.v1Graph)
+			r.Get("/factors", s.v1Factors)
+			r.Get("/actors", s.v1Actors)
+			r.Get("/actors/{id}", s.v1ActorDetail)
+			r.Post("/actors/{id}/action", s.v1ActorAction)
+			r.Get("/actors/{id}/bundle", s.v1ActorBundleDownload)
+			r.Get("/settings", s.v1GetSettings)
+			r.Post("/settings", s.v1PostSettings)
+			r.Post("/settings/test-siem", s.v1TestSIEM)
+			r.Post("/settings/test-notification", s.v1TestNotification)
+			r.Post("/settings/prune", s.v1PruneEvents)
+			r.Get("/export/stix/{actor_id}", s.v1ExportSTIX)
+
+			// Red-team suppression (v1.3.0).
+			r.Get("/suppression", s.v1ListSuppression)
+			r.Post("/suppression/rules", s.v1CreateSuppression)
+			r.Post("/suppression/rules/{id}/toggle", s.v1ToggleSuppression)
+			r.Delete("/suppression/rules/{id}", s.v1DeleteSuppression)
+			r.Post("/suppression/end", s.v1EndSuppression)
+
+			// Auth management.
+			r.Post("/auth/logout", s.v1AuthLogout)
+			r.Post("/auth/password", s.v1ChangePassword)
+			r.Get("/auth/api-keys", s.v1ListAPIKeys)
+			r.Post("/auth/api-keys", s.v1CreateAPIKey)
+			r.Delete("/auth/api-keys/{id}", s.v1RevokeAPIKey)
+		})
 	})
 
-	// ── legacy API (v0) + HTMX partials ────────────────────────────────
-	r.Route("/api", func(r chi.Router) {
-		r.Get("/actors", s.listActors)
-		r.Get("/actors/{key}", s.getActor)
-		r.Get("/events", s.listEvents)
-		r.Get("/bundles", s.listBundles)
-		r.Get("/bundles/{id}", s.getBundle)
-		r.Get("/settings", s.getSettings)
-		r.Put("/settings", s.putSettings)
-		r.With(s.canaryMiddleware).Post("/internal/canary", s.canary)
+	// ── legacy API (v0) + HTMX partials (protected: same data as v1) ────
+	r.Group(func(r chi.Router) {
+		r.Use(s.authMiddleware)
+		r.Route("/api", func(r chi.Router) {
+			r.Get("/actors", s.listActors)
+			r.Get("/actors/{key}", s.getActor)
+			r.Get("/events", s.listEvents)
+			r.Get("/bundles", s.listBundles)
+			r.Get("/bundles/{id}", s.getBundle)
+			r.Get("/settings", s.getSettings)
+			r.Put("/settings", s.putSettings)
+			r.With(s.canaryMiddleware).Post("/internal/canary", s.canary)
+		})
+
+		r.Route("/partials", func(r chi.Router) {
+			r.Get("/stats", s.partialStats)
+			r.Get("/actors", s.partialActors)
+			r.Get("/actors/{key}", s.partialActorDetail)
+			r.Get("/bundles", s.partialBundles)
+		})
 	})
 
-	r.Route("/partials", func(r chi.Router) {
-		r.Get("/stats", s.partialStats)
-		r.Get("/actors", s.partialActors)
-		r.Get("/actors/{key}", s.partialActorDetail)
-		r.Get("/bundles", s.partialBundles)
-	})
-
-	r.Get("/exports/miragegate_actors.map", s.serveMap)
 	return r
 }
 

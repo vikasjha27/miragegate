@@ -21,13 +21,20 @@ import (
 	"time"
 
 	"github.com/miragegate/miragegate/core-engine/internal/api"
+	"github.com/miragegate/miragegate/core-engine/internal/auth"
 	"github.com/miragegate/miragegate/core-engine/internal/correlator"
+	"github.com/miragegate/miragegate/core-engine/internal/forwarder"
 	"github.com/miragegate/miragegate/core-engine/internal/ingestor"
 	"github.com/miragegate/miragegate/core-engine/internal/model"
+	"github.com/miragegate/miragegate/core-engine/internal/notifier"
+	"github.com/miragegate/miragegate/core-engine/internal/pipeline"
 	"github.com/miragegate/miragegate/core-engine/internal/reactor"
 	"github.com/miragegate/miragegate/core-engine/internal/store"
 	"github.com/miragegate/miragegate/core-engine/internal/web"
 )
+
+// Version is the core engine release (CEF product version in SIEM events).
+const Version = "1.3.0"
 
 type config struct {
 	Port        string
@@ -86,8 +93,8 @@ func main() {
 		os.Exit(probeHealth(cfg.Port))
 	}
 
-	logger.Printf("core-engine starting (port=%s threshold=%d reactor=%s store=%s)",
-		cfg.Port, cfg.Threshold, cfg.ReactorMode, envStr("STORE_DRIVER", "sqlite"))
+	logger.Printf("core-engine v%s starting (port=%s threshold=%d reactor=%s store=%s)",
+		Version, cfg.Port, cfg.Threshold, cfg.ReactorMode, envStr("STORE_DRIVER", "sqlite"))
 
 	st, err := store.NewFromEnv()
 	if err != nil {
@@ -95,22 +102,66 @@ func main() {
 	}
 	defer st.Close()
 
+	// Built-in auth: bootstrap the admin user (ADMIN_USER / ADMIN_PASSWORD;
+	// a random 16-char password is generated and logged ONCE when
+	// ADMIN_PASSWORD is empty on a fresh database).
+	authMgr := auth.NewManager(st, logger.Printf)
+	if _, err := authMgr.Bootstrap(envStr("ADMIN_USER", "admin"), os.Getenv("ADMIN_PASSWORD")); err != nil {
+		logger.Fatalf("auth bootstrap: %v", err)
+	}
+
+	// SIEM forwarder + alert notifier (v1.2.0): asynchronous, bounded and
+	// non-blocking — they never slow detection. Configuration comes from the
+	// settings panel (persisted) and is restored below.
+	fwd, err := forwarder.New(forwarder.Config{}, logger.Printf)
+	if err != nil {
+		logger.Fatalf("forwarder: %v", err)
+	}
+	fwd.Start()
+
+	ntf := notifier.New(notifier.Config{}, logger.Printf)
+	ntf.Start()
+
 	// Reactor first: the correlator fires detections into it.
 	engine := reactor.NewEngine(cfg.ReactorMode, st,
 		filepath.Join(cfg.ExportDir, "miragegate_actors.map"),
 		cfg.WebhookURL, cfg.WebhookSec, logger.Printf)
 
+	// Honeypot routing → SIEM event (detections, policy re-evaluations and
+	// manual overrides all flow through the reactor's status listener).
+	// Suppressed drill traffic stays internal (no SIEM, no notifications).
+	engine.SetStatusListener(func(d model.Detection, status string) {
+		if d.Suppressed || status != model.StatusHoneypot {
+			return
+		}
+		fwd.Emit(forwarder.Event{
+			Timestamp: time.Now().UTC(), Kind: "honeypot_route",
+			ActorKey: d.ActorKey, Score: d.Score, Status: status, IPs: d.IPs,
+			Detail: "actor routed to miragegate-honeypot decoy surface",
+		})
+	})
+
+	// Cloudflare edge pusher: env defaults; persisted settings override.
+	if t := os.Getenv("CF_API_TOKEN"); t != "" {
+		engine.SetCloudflare(t, os.Getenv("CF_ACCOUNT_ID"), os.Getenv("CF_LIST_ID"))
+	}
+
+	// Detection fanout: reactor → SIEM forwarder → alert notifier, with
+	// red-team suppression gating (v1.3.0): suppressed drill detections keep
+	// full internal recording but never reach external integrations.
+	pipe := pipeline.New(engine, fwd, ntf)
+
 	corr := correlator.New(st,
 		correlator.WithThreshold(cfg.Threshold),
 		correlator.WithWindow(time.Duration(cfg.WindowMin)*time.Minute),
 		correlator.WithExporter(&correlator.BundleExporter{Dir: cfg.ExportDir, Store: st}),
-		correlator.WithOnDetection(engine.Handle),
+		correlator.WithOnDetection(pipe.Handle),
 		correlator.WithLogger(logger.Printf),
 	)
 
 	// Re-apply settings persisted via the /settings panel so operator
 	// changes survive restarts (env values remain the first-boot defaults).
-	restoreSettings(st, corr, engine, logger)
+	restoreSettings(st, corr, engine, fwd, ntf, logger)
 
 	// Ingestion: passive, non-blocking. One shared event channel; tailers drop
 	// (with counters) under backpressure instead of stalling log producers.
@@ -146,6 +197,9 @@ func main() {
 		Corr:        corr,
 		Store:       st,
 		Engine:      engine,
+		Auth:        authMgr,
+		Forwarder:   fwd,
+		Notifier:    ntf,
 		ExportDir:   cfg.ExportDir,
 		CanaryToken: cfg.CanaryToken,
 		WebFS:       web.FS(),
@@ -172,6 +226,9 @@ func main() {
 
 	close(quit) // stop the dispatcher (tailers already exited with ctx)
 	<-done
+	corr.Wait() // drain deferred honeypot-telemetry attaches (≤ honeypotLinkRetry)
+	fwd.Stop()  // drain the SIEM queue (bounded 5s)
+	ntf.Stop()  // drain the notification queue (bounded 5s)
 	logger.Println("bye")
 }
 
@@ -193,7 +250,8 @@ func probeHealth(port string) int {
 
 // restoreSettings applies persisted configuration (written by the settings
 // panel) over the environment defaults.
-func restoreSettings(st store.StateStore, corr *correlator.Correlator, engine *reactor.Engine, logger *log.Logger) {
+func restoreSettings(st store.StateStore, corr *correlator.Correlator, engine *reactor.Engine,
+	fwd *forwarder.Forwarder, ntf *notifier.Notifier, logger *log.Logger) {
 	if v, ok := st.GetSetting("detection_threshold"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			corr.SetThreshold(n)
@@ -212,6 +270,160 @@ func restoreSettings(st store.StateStore, corr *correlator.Correlator, engine *r
 		logger.Printf("settings restored: webhook %s",
 			map[bool]string{true: "configured", false: "disabled"}[webhookURL != ""])
 	}
+	if v, ok := st.GetSetting("allowlist_cidrs"); ok {
+		if err := corr.SetAllowlist(strings.Split(v, ",")); err != nil {
+			logger.Printf("settings restored: allowlist ignored (%v)", err)
+		} else {
+			logger.Printf("settings restored: allowlist_cidrs=%s", v)
+		}
+	}
+	cfToken, _ := st.GetSetting("cf_api_token")
+	cfAccount, _ := st.GetSetting("cf_account_id")
+	cfList, _ := st.GetSetting("cf_list_id")
+	if cfToken != "" || cfAccount != "" || cfList != "" {
+		engine.SetCloudflare(cfToken, cfAccount, cfList)
+		logger.Printf("settings restored: cloudflare edge push %s",
+			map[bool]string{true: "configured", false: "disabled"}[cfToken != "" && cfAccount != "" && cfList != ""])
+	}
+
+	// ── v1.2.0 detection tuning ────────────────────────────────────────
+	t := corr.ScorerTuning()
+	tuningChanged := false
+	for _, tuning := range []struct {
+		key string
+		set func(int)
+	}{
+		{"weight_cadence", func(n int) { t.CadencePoints = n; tuningChanged = true }},
+		{"weight_mutation", func(n int) { t.MutationPoints = n; tuningChanged = true }},
+		{"weight_velocity", func(n int) { t.VelocityPoints = n; tuningChanged = true }},
+		{"weight_recon", func(n int) { t.ReconPoints = n; tuningChanged = true }},
+		{"llm_cadence_min_sec", func(n int) { t.CadenceMinGap = time.Duration(n) * time.Second; tuningChanged = true }},
+		{"llm_cadence_max_sec", func(n int) { t.CadenceMaxGap = time.Duration(n) * time.Second; tuningChanged = true }},
+		{"proxy_hop_count", func(n int) { t.VelocityMinIPs = n; tuningChanged = true }},
+	} {
+		if v, ok := st.GetSetting(tuning.key); ok {
+			if n, err := strconv.Atoi(v); err == nil {
+				tuning.set(n)
+			}
+		}
+	}
+	if tuningChanged {
+		if err := corr.SetTuning(t); err != nil {
+			logger.Printf("settings restored: tuning ignored (%v)", err)
+		} else {
+			logger.Printf("settings restored: detection tuning weights=%d/%d/%d/%d cadence=%d-%ds hop>=%d",
+				t.CadencePoints, t.MutationPoints, t.VelocityPoints, t.ReconPoints,
+				int(t.CadenceMinGap.Seconds()), int(t.CadenceMaxGap.Seconds()), t.VelocityMinIPs)
+		}
+	}
+	if v, ok := st.GetSetting("window_minutes"); ok {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			corr.SetWindow(time.Duration(n) * time.Minute)
+			logger.Printf("settings restored: window_minutes=%d", n)
+		}
+	}
+
+	// ── v1.2.0 SIEM forwarder ──────────────────────────────────────────
+	var scfg forwarder.Config
+	siemSeen := false
+	if v, ok := st.GetSetting("siem_cef_enabled"); ok {
+		scfg.CEFEnabled = parseBool(v)
+		siemSeen = true
+	}
+	if v, ok := st.GetSetting("siem_cef_addr"); ok {
+		scfg.CEFAddr = v
+		siemSeen = true
+	}
+	if v, ok := st.GetSetting("siem_http_enabled"); ok {
+		scfg.HTTPEnabled = parseBool(v)
+		siemSeen = true
+	}
+	if v, ok := st.GetSetting("siem_http_url"); ok {
+		scfg.HTTPURL = v
+		siemSeen = true
+	}
+	if v, ok := st.GetSetting("siem_http_auth"); ok {
+		scfg.HTTPAuth = v
+		siemSeen = true
+	}
+	if v, ok := st.GetSetting("siem_http_skip_verify"); ok {
+		scfg.HTTPSkipTLS = parseBool(v)
+		siemSeen = true
+	}
+	if siemSeen {
+		fwd.SetConfig(scfg)
+		logger.Printf("settings restored: SIEM forwarder cef=%v(%s) http=%v(%s)",
+			scfg.CEFEnabled, scfg.CEFAddr, scfg.HTTPEnabled, maskEndpoint(scfg.HTTPURL))
+	}
+
+	// ── v1.2.0 alert notifications (defaults: 15min cooldown, both triggers on) ──
+	ncfg := notifier.Config{CooldownMinutes: 15, NotifyOnConfirmed: true, NotifyOnCanary: true}
+	notifySeen := false
+	for _, entry := range []struct {
+		key string
+		set func(string)
+	}{
+		{"notify_slack_url", func(v string) { ncfg.SlackURL = v; notifySeen = true }},
+		{"notify_discord_url", func(v string) { ncfg.DiscordURL = v; notifySeen = true }},
+		{"notify_teams_url", func(v string) { ncfg.TeamsURL = v; notifySeen = true }},
+		{"notify_generic_url", func(v string) { ncfg.GenericURL = v; notifySeen = true }},
+		{"notify_generic_secret", func(v string) { ncfg.GenericSecret = v; notifySeen = true }},
+	} {
+		if v, ok := st.GetSetting(entry.key); ok {
+			entry.set(v)
+		}
+	}
+	if v, ok := st.GetSetting("notification_cooldown_min"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			ncfg.CooldownMinutes = n
+			notifySeen = true
+		}
+	}
+	if v, ok := st.GetSetting("notify_on_confirmed"); ok {
+		ncfg.NotifyOnConfirmed = parseBool(v)
+		notifySeen = true
+	}
+	if v, ok := st.GetSetting("notify_on_canary"); ok {
+		ncfg.NotifyOnCanary = parseBool(v)
+		notifySeen = true
+	}
+	if notifySeen {
+		ntf.SetConfig(ncfg)
+		logger.Printf("settings restored: notifier cooldown=%dmin confirmed=%v canary=%v",
+			ncfg.CooldownMinutes, ncfg.NotifyOnConfirmed, ncfg.NotifyOnCanary)
+	}
+
+	// ── v1.3.0 red-team suppression rules (persisted, time-bound) ──────
+	if rules, err := st.ListSuppressionRules(); err == nil && len(rules) > 0 {
+		corr.SetSuppressionRules(rules)
+		active := 0
+		for _, r := range rules {
+			if r.SuppressionActive(time.Now().UTC()) {
+				active++
+			}
+		}
+		logger.Printf("settings restored: %d red-team suppression rule(s) loaded (%d active)",
+			len(rules), active)
+	}
+}
+
+func parseBool(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func maskEndpoint(url string) string {
+	if url == "" {
+		return "unset"
+	}
+	if len(url) > 24 {
+		return url[:24] + "…"
+	}
+	return url
 }
 
 func envStr(key, fallback string) string {

@@ -27,6 +27,41 @@ const (
 	StatusHoneypot = "honeypotted"
 )
 
+// Suppression modes for red-team suppression rules (v1.3.0).
+const (
+	// SuppressionMuteAlerts keeps full correlation/scoring/evidence but
+	// marks the actor suppressed and mutes external SIEM forwarding and
+	// notifications.
+	SuppressionMuteAlerts = "mute_alerts"
+	// SuppressionBypassAll skips correlation and enforcement entirely for
+	// matching traffic (like the allowlist, but time-bound).
+	SuppressionBypassAll = "bypass_all"
+)
+
+// SuppressionRule is a time-bound or scoped authorized-red-team suppression
+// window. Matching is OR-ed across scope: an event matches when its source IP
+// falls inside any CIDRList entry OR its X-Mirage-RedTeam header equals
+// HeaderSecret (the latter covers rotating-proxy red teams).
+type SuppressionRule struct {
+	ID           string     `json:"id"`
+	Label        string     `json:"label"`
+	Enabled      bool       `json:"enabled"`
+	Mode         string     `json:"mode"` // mute_alerts | bypass_all
+	CIDRList     string     `json:"cidr_list"`
+	HeaderSecret string     `json:"-"` // shared secret; masked in API responses
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+}
+
+// SuppressionActive reports whether the rule is enabled and not expired at
+// the given time.
+func (r *SuppressionRule) SuppressionActive(now time.Time) bool {
+	if !r.Enabled {
+		return false
+	}
+	return r.ExpiresAt == nil || r.ExpiresAt.After(now)
+}
+
 // RequestEvent is the normalized representation of one access-log line,
 // regardless of which proxy emitted it.
 type RequestEvent struct {
@@ -48,6 +83,10 @@ type RequestEvent struct {
 	TLSHint     string   `json:"tls_hint,omitempty"`
 	ASN         string   `json:"asn,omitempty"`
 	Raw         string   `json:"raw,omitempty"`
+	// Suppressed marks events matched by an active mute_alerts suppression
+	// rule (authorized red-team traffic). The label is the rule's name.
+	Suppressed       bool   `json:"suppressed,omitempty"`
+	SuppressionLabel string `json:"suppression_label,omitempty"`
 }
 
 // ScoreFactor is one awarded behavioral-scoring factor.
@@ -70,6 +109,10 @@ type Actor struct {
 	EventCount int           `json:"event_count"`
 	Confirmed  bool          `json:"confirmed"`
 	Factors    []ScoreFactor `json:"factors,omitempty"`
+	// Suppressed flags actors whose traffic matched an active red-team
+	// suppression rule — the dashboard shows why no alert fired.
+	Suppressed       bool   `json:"suppressed,omitempty"`
+	SuppressionLabel string `json:"suppression_label,omitempty"`
 }
 
 // EvidenceBundle is the immutable forensic artifact produced when an actor
@@ -89,6 +132,10 @@ type EvidenceBundle struct {
 	// bundle can be replayed against any log tooling.
 	LogLines []string `json:"log_lines,omitempty"`
 	SHA256   string   `json:"sha256"`
+	// Suppression provenance: why external alerts stayed silent for this
+	// actor (empty when no suppression rule matched).
+	Suppressed       bool   `json:"suppressed,omitempty"`
+	SuppressionLabel string `json:"suppression_label,omitempty"`
 }
 
 // Detection is the payload the correlator hands to the reactor (and webhooks)
@@ -103,6 +150,32 @@ type Detection struct {
 	BundleSHA string        `json:"bundle_sha256,omitempty"`
 	Confirmed bool          `json:"confirmed"`
 	Timestamp time.Time     `json:"timestamp"`
+	// Suppressed: the actor matched an active mute_alerts suppression rule
+	// (authorized red-team drill). Internal recording still happened; the
+	// fanout mutes SIEM forwarding and notifications.
+	Suppressed       bool   `json:"suppressed,omitempty"`
+	SuppressionLabel string `json:"suppression_label,omitempty"`
+}
+
+// UserRecord is a built-in local auth user. PasswordHash is a bcrypt digest;
+// it never leaves the store layer in API responses.
+type UserRecord struct {
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// APIKeyRecord is a programmatic API key. Only the SHA-256 hash of the key
+// and a display prefix are persisted; the plaintext is shown exactly once at
+// creation time.
+type APIKeyRecord struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	KeyHash    string     `json:"-"`
+	KeyPrefix  string     `json:"key_prefix"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	Revoked    bool       `json:"revoked"`
 }
 
 // NewID returns a random 128-bit hex identifier.

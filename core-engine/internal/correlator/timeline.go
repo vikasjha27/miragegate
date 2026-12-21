@@ -34,6 +34,9 @@ type TimelineEntry struct {
 	Phase      string    `json:"phase"`
 	Classes    []string  `json:"classes,omitempty"`
 	Payload    string    `json:"payload,omitempty"`
+	// Suppressed marks red-team drill traffic on the forensic timeline.
+	Suppressed       bool   `json:"suppressed,omitempty"`
+	SuppressionLabel string `json:"suppression_label,omitempty"`
 }
 
 // MutationSample is one captured payload mutation on a route, in
@@ -138,14 +141,16 @@ func buildDetail(a model.Actor, events []model.RequestEvent) SessionDetail {
 	for i, e := range sorted {
 		route := RoutePattern(e.Path)
 		entry := TimelineEntry{
-			Seq:        i + 1,
-			At:         e.Timestamp,
-			SourceIP:   e.SourceIP,
-			Method:     e.Method,
-			Path:       e.Path,
-			Query:      e.Query,
-			StatusCode: e.StatusCode,
-			UserAgent:  e.UserAgent,
+			Seq:              i + 1,
+			At:               e.Timestamp,
+			SourceIP:         e.SourceIP,
+			Method:           e.Method,
+			Path:             e.Path,
+			Query:            e.Query,
+			StatusCode:       e.StatusCode,
+			UserAgent:        e.UserAgent,
+			Suppressed:       e.Suppressed,
+			SuppressionLabel: e.SuppressionLabel,
 		}
 		if i > 0 && !prev.IsZero() && !e.Timestamp.Before(prev) {
 			entry.DeltaMS = e.Timestamp.Sub(prev).Milliseconds()

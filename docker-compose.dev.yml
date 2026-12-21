@@ -38,6 +38,14 @@ services:
       DETECTION_THRESHOLD: ${DETECTION_THRESHOLD:-75}
       REACTOR_MODE: ${REACTOR_MODE:-observe}
       CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
+      # Built-in auth: on a fresh DB with ADMIN_PASSWORD empty, a random
+      # 16-char admin password is generated and logged ONCE (docker logs).
+      ADMIN_USER: ${ADMIN_USER:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Optional Cloudflare edge push (IP list enforcement upstream).
+      CF_API_TOKEN: ${CF_API_TOKEN:-}
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:-}
+      CF_LIST_ID: ${CF_LIST_ID:-}
     volumes:
       - ./dev_sandbox/logs:/logs:ro
       - ./dev_sandbox/data:/data
@@ -70,7 +78,7 @@ services:
       CORE_CALLBACK_URL: http://miragegate-core:8080/api/v1/honeypot-events
       CORE_URL: http://miragegate-core:8080
       CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
-      CANARY_CREDENTIAL: ${CANARY_CREDENTIAL:-MG-CANARY-7f3a9c2e-DO-NOT-USE}
+      CANARY_CREDENTIAL: ${CANARY_CREDENTIAL:-7f3a9c2e5b8d41f6a0c3e7d9b2f41864c5e0a7d39b2f4186}
       HONOR_FORWARDED_HEADERS: "true"
     read_only: true
     tmpfs:

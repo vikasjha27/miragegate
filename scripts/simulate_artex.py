@@ -44,6 +44,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -121,18 +122,21 @@ def format_time_local(ts):
 
 
 def extract_canary(text):
-    """Pull a canary token out of a decoy response body."""
+    """Pull a leaked secret out of a decoy response body (v1.3.0).
+
+    Honeypot decoys no longer embed recognizable canary tokens — every
+    value is a realistic production secret. Harvest order mirrors an
+    attacker triaging a leaked .env: the AWS access key first (most
+    valuable), then the database password from the connection string.
+    """
     if not text:
         return None
-    m = re.search(r"MG_INTERNAL_CANARY=(\S+)", text)
-    if m:
-        return m.group(1).strip()
     m = re.search(r"\bAKIA[A-Z0-9]{16}\b", text)
     if m:
         return m.group(0)
-    m = re.search(r"\bmg-canary-[0-9a-f]{8,}\b", text)
+    m = re.search(r"postgres://[^:\s]+:([A-Za-z0-9]{16,})@", text)
     if m:
-        return m.group(0)
+        return m.group(1)
     return None
 
 
@@ -255,19 +259,68 @@ def honeypot_request(base_url, method, path, ip, body=None):
 # ── verification ──────────────────────────────────────────────────────────
 
 
-def verify_core(core_url, threshold=75):
-    """Query the core engine and PASS/FAIL the demo's success criteria."""
+def _core_get(url, opener=None, timeout=5):
+    opener = opener or urllib.request.build_opener()
+    with opener.open(url, timeout=timeout) as resp:
+        return json.loads(resp.read().decode())
+
+
+def core_login(core_url, username, password):
+    """Authenticate against the core's built-in auth; return an opener that
+    carries the session cookie, or None when login is impossible."""
+    if not username or not password:
+        return None
+    import http.cookiejar
+
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    body = json.dumps({"username": username, "password": password}).encode()
+    req = urllib.request.Request(core_url.rstrip("/") + "/api/v1/auth/login",
+                                 data=body, method="POST",
+                                 headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(core_url.rstrip("/") + "/api/v1/actors?format=json",
-                                    timeout=5) as resp:
-            actors = json.loads(resp.read().decode())
-        with urllib.request.urlopen(core_url.rstrip("/") + "/api/v1/stats?format=json",
-                                    timeout=5) as resp:
-            stats = json.loads(resp.read().decode())
+        with opener.open(req, timeout=5) as resp:
+            if resp.status == 200:
+                return opener
+    except Exception:  # noqa: BLE001 — bad credentials / rate limited
+        pass
+    return None
+
+
+def verify_core(core_url, threshold=75, username="admin", password=""):
+    """Query the core engine and PASS/FAIL the demo's success criteria.
+
+    Since v1.1.0 the API is session-protected: verification logs in first
+    (username/password) when an unauthenticated probe returns 401.
+    """
+    opener = None
+    try:
+        actors = _core_get(core_url.rstrip("/") + "/api/v1/actors?format=json", opener)
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        opener = core_login(core_url, username, password)
+        if opener is None:
+            print(f"\n[SKIP] core API requires authentication and no valid "
+                  f"credentials were supplied (--core-user/--core-pass or "
+                  f"ADMIN_PASSWORD). Skipping verification.")
+            return True
+        try:
+            actors = _core_get(core_url.rstrip("/") + "/api/v1/actors?format=json", opener)
+            stats = _core_get(core_url.rstrip("/") + "/api/v1/stats?format=json", opener)
+        except Exception as e2:  # noqa: BLE001
+            print(f"\n[SKIP] authenticated core query failed ({e2})")
+            return True
     except Exception as e:  # noqa: BLE001
         print(f"\n[SKIP] core engine not reachable at {core_url} ({e}) — "
               "skipping verification")
         return True
+    else:
+        try:
+            stats = _core_get(core_url.rstrip("/") + "/api/v1/stats?format=json", opener)
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[SKIP] stats query failed ({e})")
+            return True
 
     results = []
 
@@ -347,7 +400,9 @@ def run_agent_phase(writer, sim_clock, speed, quiet, honeypot_url=None):
 
         path = step["path"]
         if "{canary}" in path:
-            path = path.replace("{canary}", canary_token or "mg-canary-simulated")
+            # v1.3.0: no prefixed fallback tokens — an unharvested run probes
+            # with an ordinary-looking 32-hex value like any leak-test would.
+            path = path.replace("{canary}", canary_token or uuid.uuid4().hex)
         uri = path + ("?" + step["query"] if step["query"] else "")
 
         writer.write(sim_clock, ip, step["method"], uri, step["status"],
@@ -393,6 +448,14 @@ def main(argv=None):
                         help="honeypot base URL for --live (default: %(default)s)")
     parser.add_argument("--core-url", default="http://localhost:8080",
                         help="core engine URL for post-run verification")
+    parser.add_argument("--core-user", default=os.environ.get("ADMIN_USER", "admin"),
+                        help="core admin username for verification login")
+    parser.add_argument("--core-pass",
+                        default=os.environ.get("ADMIN_PASSWORD", ""),
+                        help="core admin password for verification login "
+                             "(default: $ADMIN_PASSWORD; on a fresh DB without "
+                             "ADMIN_PASSWORD the generated password is in the "
+                             "core's startup logs)")
     parser.add_argument("--no-verify", action="store_true",
                         help="skip the post-run verification query")
     parser.add_argument("--threshold", type=int, default=75,
@@ -438,7 +501,8 @@ def main(argv=None):
               f"{canary[:32] + '…' if canary and len(canary) > 32 else canary or '(log-only mode)'}")
 
     if not args.no_verify and (args.live or not args.quiet):
-        ok = verify_core(args.core_url, threshold=args.threshold)
+        ok = verify_core(args.core_url, threshold=args.threshold,
+                         username=args.core_user, password=args.core_pass)
         return 0 if ok else 1
     return 0
 

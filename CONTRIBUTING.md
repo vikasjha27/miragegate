@@ -98,12 +98,20 @@ python3 scripts/simulate_artex.py --live --truncate
 python3 scripts/simulate_artex.py --live --truncate --speed 5
 ```
 
-What to expect at the end of a `--live` run (printed verification):
+What to expect at the end of a `--live` run (printed verification). Since v1.1.0
+the API is session-protected, so verification logs in first — bring the stack
+up with a known admin password (or pass `--core-pass` with the generated
+password from `docker compose logs miragegate-core | grep BOOTSTRAP`):
+
+```bash
+ADMIN_PASSWORD=demo-password docker compose -f docker-compose.dev.yml up --build -d
+python3 scripts/simulate_artex.py --live --truncate
+```
 
 ```
 === VERIFICATION (core: http://localhost:8080) ===
   [PASS] ARTEX agent detected: score=100 (threshold 75), 6 proxy IPs, confirmed=True
-  [PASS] Human traffic clean: 1 session(s), scores=[0] (< 75) — zero false positives
+  [PASS] Human traffic clean: 4 session(s), scores=[0, 0, 0, 0] (< 75) — zero false positives
   [PASS] Canary alerts: 1 (>= 1 required)
 ```
 
