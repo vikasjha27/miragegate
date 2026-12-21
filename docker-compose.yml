@@ -1,0 +1,99 @@
+# MirageGate — production composition
+#
+#   miragegate-core      Go 1.23+ engine          :8080
+#   miragegate-honeypot  Python 3.12 + FastAPI    :8089
+#
+# Usage:
+#   cp .env.example .env   # then edit secrets
+#   docker compose up -d --build
+name: miragegate
+
+services:
+  miragegate-core:
+    build:
+      context: ./core-engine
+      dockerfile: Dockerfile
+    image: miragegate/core-engine:latest
+    restart: unless-stopped
+    ports:
+      - "${CORE_PORT:-8080}:8080"
+    environment:
+      CORE_PORT: "8080"
+      STORE_DRIVER: ${STORE_DRIVER:-sqlite}
+      REDIS_URL: ${REDIS_URL:-}
+      SQLITE_PATH: /data/miragegate.db
+      LOG_DIR: /logs
+      LOG_FORMAT: ${LOG_FORMAT:-auto}
+      EXPORT_DIR: /exports
+      DETECTION_THRESHOLD: ${DETECTION_THRESHOLD:-75}
+      WINDOW_MINUTES: ${WINDOW_MINUTES:-10}
+      REACTOR_MODE: ${REACTOR_MODE:-observe}
+      WEBHOOK_URL: ${WEBHOOK_URL:-}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
+    volumes:
+      # Cold forensic persistence + evidence locker
+      - ./data:/data
+      - ./exports:/exports
+      # Reverse-proxy access logs, mounted read-only (ingestion is passive)
+      - ${LOG_HOST_DIR:-./logs}:/logs:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      # distroless image has no shell — the binary self-checks
+      test: ["CMD", "/server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - miragegate
+
+  miragegate-honeypot:
+    build:
+      context: ./honeypot
+      dockerfile: Dockerfile
+    image: miragegate/honeypot:latest
+    restart: unless-stopped
+    ports:
+      - "${HONEYPOT_PORT:-8089}:8089"
+    environment:
+      # Async telemetry/canary streaming endpoint on the core engine
+      CORE_CALLBACK_URL: http://miragegate-core:8080/api/v1/honeypot-events
+      CORE_URL: http://miragegate-core:8080
+      CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
+      CANARY_CREDENTIAL: ${CANARY_CREDENTIAL:-MG-CANARY-7f3a9c2e-DO-NOT-USE}
+      HONOR_FORWARDED_HEADERS: "true"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      miragegate-core:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8089/healthz',timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - miragegate
+
+networks:
+  miragegate:
+    driver: bridge

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MirageGate — Threat Radar</title>
+  <!-- Tailwind Play CDN + HTMX: no Node.js, no build step (AGENTS.md §2) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    .scanline { background: linear-gradient(180deg, transparent 0%, rgba(34,211,238,0.03) 50%, transparent 100%); }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-200 min-h-screen">
+
+  <!-- ── top bar ─────────────────────────────────────────────────────── -->
+  <header class="border-b border-slate-800 bg-slate-900/70 backdrop-blur sticky top-0 z-10">
+    <div class="max-w-7xl mx-auto px-6 py-3.5 flex items-center justify-between">
+      <div class="flex items-center gap-6">
+        <a href="/" class="flex items-center gap-3">
+          <div class="w-8 h-8 rounded-lg bg-gradient-to-br from-cyan-400 to-fuchsia-600 grid place-items-center font-black text-slate-950">M</div>
+          <div>
+            <div class="text-sm font-semibold tracking-tight leading-none">MirageGate</div>
+            <div class="text-[10px] text-slate-500 leading-none mt-1">cross-IP actor correlation · behavioral scoring</div>
+          </div>
+        </a>
+        <nav class="hidden md:flex items-center gap-1 text-xs">
+          <a href="/" class="px-3 py-1.5 rounded-lg bg-slate-800/80 text-slate-200 border border-slate-700">Radar</a>
+          <a href="/settings" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 transition-colors">Settings</a>
+          <a href="/exports/miragegate_actors.map" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 transition-colors">Actor map</a>
+        </nav>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span class="flex items-center gap-1.5 text-emerald-400">
+          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> live ingestion
+        </span>
+        <span class="text-slate-600">|</span>
+        <span class="text-slate-500 font-mono">:8080</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-6 py-6 space-y-8 scanline">
+
+    <!-- ── KPI cards (HTMX polling every 2s) ─────────────────────────── -->
+    <section id="kpis"
+             hx-get="/api/v1/stats"
+             hx-trigger="load, every 2s"
+             hx-swap="innerHTML"
+             class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 animate-pulse h-24"></div>
+      <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 animate-pulse h-24"></div>
+      <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 animate-pulse h-24"></div>
+      <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 animate-pulse h-24"></div>
+    </section>
+
+    <!-- ── threat radar ──────────────────────────────────────────────── -->
+    <section>
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div>
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">Threat Radar</h2>
+          <p class="text-[11px] text-slate-600 mt-0.5">rotating-proxy actors unified by ActorKey — click a row for the forensic timeline</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <input type="search" name="q" placeholder="filter actor / IP / path…"
+                 class="radar-filter bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs w-52 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                 hx-get="/api/v1/actors" hx-trigger="keyup changed delay:250ms"
+                 hx-include=".radar-filter" hx-target="#radar-body" hx-swap="innerHTML" />
+          <select name="status"
+                  class="radar-filter bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:border-cyan-500/50"
+                  hx-get="/api/v1/actors" hx-trigger="change"
+                  hx-include=".radar-filter" hx-target="#radar-body" hx-swap="innerHTML">
+            <option value="">all actions</option>
+            <option value="observed">Monitor</option>
+            <option value="honeypotted">Honeypot</option>
+            <option value="blocked">Blocked</option>
+          </select>
+          <input type="number" name="min_score" min="0" max="100" placeholder="min score"
+                 class="radar-filter bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs w-24 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/50"
+                 hx-get="/api/v1/actors" hx-trigger="change"
+                 hx-include=".radar-filter" hx-target="#radar-body" hx-swap="innerHTML" />
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-slate-800 overflow-hidden bg-slate-900/30">
+        <table class="w-full text-sm">
+          <thead class="bg-slate-900 text-slate-500 text-[10px] uppercase tracking-wider">
+            <tr>
+              <th class="text-left px-4 py-3">Actor ID</th>
+              <th class="text-left px-4 py-3">Risk Score</th>
+              <th class="text-left px-4 py-3">Proxy IPs</th>
+              <th class="text-left px-4 py-3">Top Target Path</th>
+              <th class="text-left px-4 py-3">Action</th>
+              <th class="text-left px-4 py-3">Last Seen</th>
+            </tr>
+          </thead>
+          <tbody id="radar-body"
+                 hx-get="/api/v1/actors"
+                 hx-trigger="load, every 5s"
+                 hx-include=".radar-filter"
+                 hx-swap="innerHTML">
+            <tr><td colspan="6" class="px-4 py-10 text-center text-slate-600 text-xs animate-pulse">loading radar…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="text-[10px] text-slate-700 pb-6">
+      MirageGate · defensive tooling · ActorKey = SHA256(TLS_Hint + Header_Order + UA_Family + Endpoint_Cluster)
+      · forensic bundles are SHA-256 sealed in <span class="font-mono">EXPORT_DIR</span>
+    </footer>
+  </main>
+
+  <!-- ── forensic detail slide-over ──────────────────────────────────── -->
+  <div id="drawer-overlay"
+       class="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-20 hidden"
+       onclick="closeDrawer()"></div>
+  <aside id="drawer"
+         class="fixed right-0 top-0 h-full w-full max-w-3xl bg-slate-900 border-l border-slate-800 z-30 translate-x-full transition-transform duration-200 ease-out overflow-y-auto shadow-2xl">
+    <div class="p-6">
+      <div class="flex items-center justify-between mb-5 sticky top-0 bg-slate-900 py-2 z-10">
+        <h3 class="text-base font-semibold">Forensic Actor Detail</h3>
+        <button onclick="closeDrawer()" aria-label="close"
+                class="w-8 h-8 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 hover:text-slate-200 transition-colors">✕</button>
+      </div>
+      <div id="drawer-body" class="space-y-4">
+        <p class="text-slate-500 text-xs">select an actor from the radar…</p>
+      </div>
+    </div>
+  </aside>
+
+  <script>
+    function showActor(id) {
+      document.getElementById('drawer-overlay').classList.remove('hidden');
+      document.getElementById('drawer').classList.remove('translate-x-full');
+      document.getElementById('drawer-body').innerHTML =
+        '<p class="text-slate-500 text-xs animate-pulse">loading forensic timeline…</p>';
+      htmx.ajax('GET', '/api/v1/actors/' + encodeURIComponent(id),
+        { target: '#drawer-body', swap: 'innerHTML' });
+    }
+    function closeDrawer() {
+      document.getElementById('drawer-overlay').classList.add('hidden');
+      document.getElementById('drawer').classList.add('translate-x-full');
+    }
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeDrawer(); });
+
+    // manual action override → refresh drawer + radar
+    async function actActor(id, action) {
+      const statusEl = document.getElementById('action-status');
+      if (statusEl) statusEl.textContent = 'applying ' + action + '…';
+      try {
+        const res = await fetch('/api/v1/actors/' + encodeURIComponent(id) + '/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: action })
+        });
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || res.statusText);
+        if (statusEl) statusEl.textContent = '✓ ' + body.status;
+        htmx.ajax('GET', '/api/v1/actors/' + encodeURIComponent(id),
+          { target: '#drawer-body', swap: 'innerHTML' });
+        htmx.ajax('GET', '/api/v1/actors', { target: '#radar-body', swap: 'innerHTML' });
+      } catch (err) {
+        if (statusEl) statusEl.textContent = '✗ ' + err.message;
+      }
+    }
+  </script>
+</body>
+</html>

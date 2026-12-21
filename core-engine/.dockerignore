@@ -1,0 +1,9 @@
+bin/
+server
+*.test
+*.db
+*.db-wal
+*.db-shm
+.git
+Dockerfile
+.dockerignore

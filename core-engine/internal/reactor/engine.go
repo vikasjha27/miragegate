@@ -1,0 +1,289 @@
+// Package reactor implements MirageGate's pluggable action engine. On every
+// confirmed detection it applies the configured mode (observe / block /
+// honeypot), regenerates the Nginx/Caddy actor map, and dispatches signed
+// JSON webhooks.
+package reactor
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/miragegate/miragegate/core-engine/internal/model"
+	"github.com/miragegate/miragegate/core-engine/internal/store"
+)
+
+// Mode is the reactor action mode.
+type Mode string
+
+const (
+	ModeObserve  Mode = "observe"
+	ModeBlock    Mode = "block"
+	ModeHoneypot Mode = "honeypot"
+)
+
+// ParseMode validates a mode string, defaulting to observe.
+func ParseMode(s string) Mode {
+	switch Mode(s) {
+	case ModeBlock:
+		return ModeBlock
+	case ModeHoneypot:
+		return ModeHoneypot
+	default:
+		return ModeObserve
+	}
+}
+
+// Engine applies the configured action to confirmed detections.
+type Engine struct {
+	mu        sync.Mutex
+	mode      Mode
+	store     store.StateStore
+	mapWriter *MapWriter
+	webhook   *Webhook
+	logf      func(format string, args ...any)
+}
+
+// NewEngine wires the reactor. mapPath is the file regenerated on every
+// detection (e.g. <EXPORT_DIR>/miragegate_actors.map). webhookURL/secret may
+// be empty, which disables webhook dispatch.
+func NewEngine(mode Mode, st store.StateStore, mapPath, webhookURL, webhookSecret string, logf func(string, ...any)) *Engine {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	e := &Engine{
+		mode:      ParseMode(string(mode)),
+		store:     st,
+		mapWriter: NewMapWriter(mapPath),
+		webhook:   NewWebhook(webhookURL, webhookSecret),
+		logf:      logf,
+	}
+	return e
+}
+
+// Mode reports the active mode.
+func (e *Engine) Mode() Mode {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.mode
+}
+
+// SetMode switches the reactor mode at runtime.
+func (e *Engine) SetMode(m Mode) {
+	e.mu.Lock()
+	e.mode = ParseMode(string(m))
+	e.mu.Unlock()
+}
+
+// SetWebhook swaps the webhook dispatcher at runtime (settings panel). An
+// empty URL disables webhook delivery.
+func (e *Engine) SetWebhook(url, secret string) {
+	e.mu.Lock()
+	e.webhook = NewWebhook(url, secret)
+	e.mu.Unlock()
+}
+
+// WebhookConfig returns the current webhook URL and signing secret.
+func (e *Engine) WebhookConfig() (string, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.webhook == nil {
+		return "", ""
+	}
+	return e.webhook.URL, e.webhook.Secret
+}
+
+// Webhook returns the current webhook dispatcher (may be disabled).
+func (e *Engine) Webhook() *Webhook {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.webhook
+}
+
+// ApplyManualAction forces an actor's status (block | honeypot | clear),
+// persists it to the cold store, and regenerates the Nginx/Caddy actor map.
+// "clear" reverts the actor to passive observation. It returns the status
+// applied, or an error for unknown actions.
+func (e *Engine) ApplyManualAction(actorKey, action string) (string, error) {
+	var status string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "block":
+		status = model.StatusBlocked
+	case "honeypot":
+		status = model.StatusHoneypot
+	case "clear", "observe":
+		status = model.StatusObserved
+	default:
+		return "", fmt.Errorf("reactor: unknown action %q (want block|honeypot|clear)", action)
+	}
+
+	e.mu.Lock()
+	if e.store != nil {
+		if a, ok := e.store.GetActor(actorKey); ok {
+			a.Status = status
+			_ = e.store.UpsertActor(a)
+		}
+		if actors, err := e.store.ListActors(); err == nil {
+			if werr := e.mapWriter.Write(actors); werr != nil {
+				e.logf("reactor: map write failed: %v", werr)
+			}
+		}
+	}
+	e.mu.Unlock()
+
+	e.logf("reactor: manual action %q on actor %s… → %s", action, trunc(actorKey, 12), status)
+	return status, nil
+}
+
+// statusFor maps the mode onto the actor status persisted in the store.
+func (e *Engine) statusFor() string {
+	switch e.mode {
+	case ModeBlock:
+		return model.StatusBlocked
+	case ModeHoneypot:
+		return model.StatusHoneypot
+	default:
+		return model.StatusObserved
+	}
+}
+
+// Handle is the reactor entrypoint: it records the action taken for a
+// detection, rewrites the actor map, and fires the webhook asynchronously.
+func (e *Engine) Handle(d model.Detection) {
+	e.mu.Lock()
+	mode := e.mode
+	status := e.statusFor()
+
+	if e.store != nil {
+		if a, ok := e.store.GetActor(d.ActorKey); ok {
+			a.Status = status
+			if d.Confirmed {
+				a.Confirmed = true
+			}
+			_ = e.store.UpsertActor(a)
+		}
+	}
+	actors, err := e.store.ListActors()
+	if err == nil {
+		if werr := e.mapWriter.Write(actors); werr != nil {
+			e.logf("reactor: map write failed: %v", werr)
+		}
+	}
+	e.mu.Unlock()
+
+	e.logf("reactor: actor %s… mode=%s status=%s score=%d", trunc(d.ActorKey, 12), mode, status, d.Score)
+
+	if e.webhook != nil && e.webhook.Enabled() {
+		go func(det model.Detection) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := e.webhook.Dispatch(ctx, det); err != nil {
+				e.logf("reactor: webhook dispatch failed: %v", err)
+			}
+		}(d)
+	}
+}
+
+// MapWriter renders the Nginx/Caddy actor action map. Two maps are emitted:
+//
+//  1. An IP-keyed enforcement map for edge/proxy enforcement (block or
+//     reroute flagged source IPs to the honeypot):
+//
+//     map $remote_addr $mg_action {
+//     default      "observe";
+//     "203.0.113.10" "block";
+//     }
+//
+//  2. An ActorKey map for service-mesh propagation via the
+//     X-MirageGate-Actor request header:
+//
+//     map $http_x_miragegate_actor $mg_actor_action {
+//     default      "observe";
+//     "<key>"      "block";
+//     }
+//
+// Writes are atomic (tmp file + rename) so consumers never see a partial map.
+type MapWriter struct {
+	Path string
+}
+
+// NewMapWriter builds a writer for the given path.
+func NewMapWriter(path string) *MapWriter { return &MapWriter{Path: path} }
+
+// actionFor maps an actor's status onto a map action token.
+func actionFor(a model.Actor) string {
+	switch a.Status {
+	case model.StatusBlocked:
+		return "block"
+	case model.StatusHoneypot:
+		return "honeypot"
+	default:
+		if a.Confirmed {
+			return "observe"
+		}
+		return "" // default already covers observe
+	}
+}
+
+// Write regenerates the map file from the current actor set.
+func (w *MapWriter) Write(actors []model.Actor) error {
+	if w.Path == "" {
+		return nil
+	}
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, "# MirageGate actor action map — generated %s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&buf, "# actors: %d\n", len(actors))
+	fmt.Fprintf(&buf, "#\n# Nginx:  include this file inside http { }\n")
+	fmt.Fprintf(&buf, "#         $mg_action       → edge enforcement by source IP\n")
+	fmt.Fprintf(&buf, "#         $mg_actor_action → mesh propagation by X-MirageGate-Actor header\n")
+	fmt.Fprintf(&buf, "# Caddy:  feed the IP map into @matchers / `map` directives.\n\n")
+
+	// ── IP-keyed enforcement map ──────────────────────────────────────
+	buf.WriteString("map $remote_addr $mg_action {\n")
+	buf.WriteString("    default \"observe\";\n")
+	for _, a := range actors {
+		action := actionFor(a)
+		if action == "" {
+			continue
+		}
+		for _, ip := range a.IPs {
+			fmt.Fprintf(&buf, "    %q %q # actor=%s score=%d\n", ip, action, trunc(a.Key, 12), a.Score)
+		}
+	}
+	buf.WriteString("}\n\n")
+
+	// ── ActorKey propagation map ──────────────────────────────────────
+	buf.WriteString("map $http_x_miragegate_actor $mg_actor_action {\n")
+	buf.WriteString("    default \"observe\";\n")
+	for _, a := range actors {
+		action := actionFor(a)
+		if action == "" {
+			continue
+		}
+		fmt.Fprintf(&buf, "    %q %q # score=%d ips=%d\n", a.Key, action, a.Score, len(a.IPs))
+	}
+	buf.WriteString("}\n")
+
+	if dir := filepath.Dir(w.Path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	tmp := w.Path + ".tmp"
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, w.Path)
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}

@@ -1,0 +1,32 @@
+# secrets
+.env
+
+# runtime artifacts
+/data/
+/exports/
+/logs/
+/dev_sandbox/data/
+/dev_sandbox/exports/
+/dev_sandbox/logs/*.log
+# ...but ship the sample ARTEX attack log used by the dev overlay
+!/dev_sandbox/logs/access.log
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# go
+core-engine/bin/
+core-engine/server
+*.test
+
+# python
+__pycache__/
+.pytest_cache/
+.venv/
+*.pyc
+
+# os / editors
+.DS_Store
+.idea/
+.vscode/

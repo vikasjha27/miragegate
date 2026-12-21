@@ -1,0 +1,102 @@
+# MirageGate — standalone local development composition (macOS/Linux).
+#
+# Self-contained: validates and runs on its own, without the production file:
+#
+#   docker compose -f docker-compose.dev.yml config     # validate
+#   docker compose -f docker-compose.dev.yml up --build # run
+#
+# It mounts the ./dev_sandbox workspace so you can watch the whole pipeline
+# live:
+#
+#   ./dev_sandbox/logs     <- reverse-proxy access logs AND the synthetic
+#                            ARTEX simulator output (read-only)
+#   ./dev_sandbox/data     <- SQLite cold store
+#   ./dev_sandbox/exports  <- forensic bundles + miragegate_actors.map
+#
+# Demo the full detection → honeypot → canary flow:
+#   python3 scripts/simulate_artex.py --live --truncate
+name: miragegate-dev
+
+services:
+  miragegate-core:
+    build:
+      context: ./core-engine
+      dockerfile: Dockerfile
+    image: miragegate/core-engine:dev
+    restart: unless-stopped
+    ports:
+      - "${CORE_PORT:-8080}:8080"
+    environment:
+      CORE_PORT: "8080"
+      STORE_DRIVER: sqlite
+      SQLITE_PATH: /data/miragegate.db
+      LOG_DIR: /logs
+      LOG_FORMAT: auto
+      # Process files from byte 0 so pre-seeded sandbox logs are ingested
+      INGEST_FROM_START: "true"
+      EXPORT_DIR: /exports
+      DETECTION_THRESHOLD: ${DETECTION_THRESHOLD:-75}
+      REACTOR_MODE: ${REACTOR_MODE:-observe}
+      CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
+    volumes:
+      - ./dev_sandbox/logs:/logs:ro
+      - ./dev_sandbox/data:/data
+      - ./dev_sandbox/exports:/exports
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/server", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - miragegate-dev
+
+  miragegate-honeypot:
+    build:
+      context: ./honeypot
+      dockerfile: Dockerfile
+    image: miragegate/honeypot:dev
+    restart: unless-stopped
+    ports:
+      - "${HONEYPOT_PORT:-8089}:8089"
+    environment:
+      CORE_CALLBACK_URL: http://miragegate-core:8080/api/v1/honeypot-events
+      CORE_URL: http://miragegate-core:8080
+      CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
+      CANARY_CREDENTIAL: ${CANARY_CREDENTIAL:-MG-CANARY-7f3a9c2e-DO-NOT-USE}
+      HONOR_FORWARDED_HEADERS: "true"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      miragegate-core:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8089/healthz',timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - miragegate-dev
+
+networks:
+  miragegate-dev:
+    driver: bridge
