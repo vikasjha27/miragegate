@@ -106,7 +106,7 @@ core through one authenticated callback. Full design: **[docs/ARCHITECTURE.md](d
 ## 2-minute quick start
 
 ```bash
-git clone https://github.com/miragegate/miragegate && cd miragegate
+git clone https://github.com/vikasjha27/miragegate && cd miragegate
 
 # bring up both containers with the dev sandbox mounts
 docker compose -f docker-compose.dev.yml up --build -d
