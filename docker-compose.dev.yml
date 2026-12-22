@@ -36,6 +36,8 @@ services:
       INGEST_FROM_START: "true"
       EXPORT_DIR: /exports
       DETECTION_THRESHOLD: ${DETECTION_THRESHOLD:-75}
+      # v1.4.0 ForwardAuth: honeypot divert status (200 or 418)
+      FORWARD_AUTH_HONEYPOT_STATUS: ${FORWARD_AUTH_HONEYPOT_STATUS:-200}
       REACTOR_MODE: ${REACTOR_MODE:-observe}
       CANARY_TOKEN: ${CANARY_TOKEN:-mg-canary-change-me}
       # Built-in auth: on a fresh DB with ADMIN_PASSWORD empty, a random

@@ -151,7 +151,7 @@ func (h *HTTPSink) Send(ctx context.Context, payload []byte) (int, error) {
 		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "MirageGate-Forwarder/1.3.0")
+	req.Header.Set("User-Agent", "MirageGate-Forwarder/1.4.0")
 	if h.authHeader != "" {
 		req.Header.Set("Authorization", h.authHeader)
 	}

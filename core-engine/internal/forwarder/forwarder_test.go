@@ -36,7 +36,7 @@ func testEvent(kind string) Event {
 
 func TestFormatCEFDetection(t *testing.T) {
 	line := FormatCEF(testEvent("detection")) // score 90 → severity 10
-	if !strings.HasPrefix(line, "CEF:0|MirageGate|CoreEngine|1.3.0|MG-100|Detection Threshold Crossed|10|") {
+	if !strings.HasPrefix(line, "CEF:0|MirageGate|CoreEngine|1.4.0|MG-100|Detection Threshold Crossed|10|") {
 		t.Errorf("detection header wrong: %s", line[:90])
 	}
 	for _, want := range []string{

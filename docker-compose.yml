@@ -26,6 +26,8 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-auto}
       EXPORT_DIR: /exports
       DETECTION_THRESHOLD: ${DETECTION_THRESHOLD:-75}
+      # v1.4.0 ForwardAuth: honeypot divert status (200 or 418)
+      FORWARD_AUTH_HONEYPOT_STATUS: ${FORWARD_AUTH_HONEYPOT_STATUS:-200}
       WINDOW_MINUTES: ${WINDOW_MINUTES:-10}
       REACTOR_MODE: ${REACTOR_MODE:-observe}
       WEBHOOK_URL: ${WEBHOOK_URL:-}

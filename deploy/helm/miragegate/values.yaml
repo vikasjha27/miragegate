@@ -1,0 +1,136 @@
+# ── MirageGate chart values ────────────────────────────────────────────────
+#
+# Two workloads ship together:
+#   • core     — Go engine (chi, SQLite WAL, zero CGO, distroless nonroot)
+#   • honeypot — Python 3.12 FastAPI decoy surface (isolated, never sees
+#                production traffic unless the reactor routes an actor to it)
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+core:
+  image:
+    repository: ghcr.io/miragegate/miragegate/core-engine
+    # Defaults to the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  port: 8080
+  service:
+    type: ClusterIP
+    # Set to NodePort/LoadBalancer to expose the dashboard + ForwardAuth
+    # endpoint to your reverse proxy.
+    annotations: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # Detection & enforcement tuning (mirrors .env.example).
+  config:
+    reactorMode: observe          # observe | block | honeypot
+    detectionThreshold: 75        # 0–100
+    windowMinutes: 10             # correlation sliding window
+    logFormat: auto               # auto | nginx | caddy | envoy | traefik
+    ingestFromStart: "true"
+    forwardAuthHoneypotStatus: "200"  # "200" | "418" (ForwardAuth divert status)
+  # Reverse-proxy access logs to tail (passive ingestion). Mount your proxy's
+  # log directory read-only here; an emptyDir works with a log-shipper
+  # sidecar. hostPath is supported for single-node setups.
+  logs:
+    existingClaim: ""             # use an existing RWX PVC with the logs
+    hostPath: ""                  # e.g. /var/log/nginx (read-only mount)
+    emptyDir: true                # fallback: ephemeral log drop (sidecars)
+  # Optional signed detection webhook + Cloudflare edge push live in the
+  # Secret (webhookSecret, cloudflare.*) — never in the ConfigMap.
+  webhook:
+    url: ""
+  cloudflare:
+    enabled: false
+    accountId: ""
+    listId: ""
+  # SQLite cold tier lives on the PVC. STORE_DRIVER=redis is supported for
+  # multi-replica deployments (set redis.url + storeDriver: redis).
+  storeDriver: sqlite             # sqlite | redis
+  redis:
+    url: ""                       # e.g. redis://:pass@host:6379 (→ Secret)
+
+honeypot:
+  image:
+    repository: ghcr.io/miragegate/miragegate/honeypot
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicas: 1
+  port: 8089
+  service:
+    type: ClusterIP
+    annotations: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  config:
+    sessionTtlSeconds: "3600"
+    honorForwardedHeaders: "true"
+    # Decoy credential seeded in the .env decoy (rotate on a schedule).
+    canaryCredential: ""          # empty → chart default (prefix-less 48-hex)
+
+# Shared secrets (rendered into a single Secret).
+secrets:
+  # SHARED core ↔ honeypot secret (X-Mirage-Secret) AND the credential your
+  # reverse proxies send on /api/v1/forward-auth. CHANGE THIS.
+  canaryToken: ""                 # empty → chart generates a random one per release
+  # Admin bootstrap password. Empty → core generates a random 16-char password
+  # on first boot and logs it ONCE (kubectl logs).
+  adminPassword: ""
+  adminUser: admin
+  webhookSecret: ""
+  cloudflare:
+    apiToken: ""
+
+# Forensic persistence (SQLite + evidence bundles + actor map).
+persistence:
+  enabled: true
+  size: 5Gi
+  # storageClass: "-"             # use the cluster default
+  accessMode: ReadWriteOnce
+  # existingClaim: ""             # reuse a pre-provisioned PVC
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+# Network isolation for the honeypot: it only ever talks to the core
+# (telemetry callback) and whatever you explicitly allow in. Enabled by
+# default — the decoy surface must never receive production traffic.
+networkPolicy:
+  enabled: true
+
+# Hardened pod security (both workloads). The distroless/uid-10001 images
+# run as non-root by design; readOnlyRootFilesystem mirrors the production
+# compose hardening (read_only: true, cap_drop ALL, no-new-privileges).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532        # core: distroless "nonroot"; honeypot overrides to 10001
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -44,6 +44,21 @@ func ParseMode(s string) Mode {
 // SIEM forwarder subscribes to emit honeypot-route events.
 type StatusListener func(d model.Detection, status string)
 
+// Enforcement action tokens returned by ForwardAuthAction (v1.4.0). They
+// match the semantics every reverse-proxy auth integration expects:
+// allow → HTTP 200, block → HTTP 403, honeypot → divert to the decoy.
+const (
+	ActionAllow    = "allow"
+	ActionBlock    = "block"
+	ActionHoneypot = "honeypot"
+)
+
+// enforceEntry is one in-memory enforcement verdict (ForwardAuth hot path).
+type enforceEntry struct {
+	Action   string // block | honeypot
+	ActorKey string
+}
+
 // Engine applies the configured action to confirmed detections.
 type Engine struct {
 	mu             sync.Mutex
@@ -54,6 +69,13 @@ type Engine struct {
 	cf             *CloudflarePusher
 	statusListener StatusListener
 	logf           func(format string, args ...any)
+
+	// v1.4.0 in-memory enforcement snapshot backing the sub-millisecond
+	// ForwardAuth endpoint: IP-keyed and ActorKey-keyed verdict maps,
+	// rebuilt on every map regeneration. The hot path never touches
+	// SQLite — only this mutex-protected memory.
+	ipActions    map[string]enforceEntry
+	actorActions map[string]enforceEntry
 }
 
 // SetStatusListener registers a status-change callback (nil to disable).
@@ -219,6 +241,7 @@ func (e *Engine) ApplyPolicy(threshold int, syncStatus func(actorKey, status str
 	if err := e.mapWriter.Write(fresh); err != nil {
 		return updated, fmt.Errorf("reactor: map write: %w", err)
 	}
+	e.refreshEnforcement(fresh)
 	e.logf("reactor: policy applied (mode=%s threshold=%d) — %d actor(s) updated, map regenerated",
 		mode, threshold, updated)
 	return updated, nil
@@ -243,6 +266,7 @@ func (e *Engine) ApplyManualAction(actorKey, action string) (string, error) {
 
 	e.mu.Lock()
 	score := 0
+	var refreshed []model.Actor
 	if e.store != nil {
 		if a, ok := e.store.GetActor(actorKey); ok {
 			a.Status = status
@@ -253,15 +277,80 @@ func (e *Engine) ApplyManualAction(actorKey, action string) (string, error) {
 			if werr := e.mapWriter.Write(actors); werr != nil {
 				e.logf("reactor: map write failed: %v", werr)
 			}
+			refreshed = actors
 		}
 	}
 	e.mu.Unlock()
+	// refreshEnforcement takes e.mu itself — call it outside the lock.
+	if refreshed != nil {
+		e.refreshEnforcement(refreshed)
+	}
 
 	e.logf("reactor: manual action %q on actor %s… → %s", action, trunc(actorKey, 12), status)
 	e.notifyStatus(model.Detection{
 		ActorKey: actorKey, Score: score, Status: status, Timestamp: time.Now().UTC(),
 	}, status)
 	return status, nil
+}
+
+// refreshEnforcement rebuilds the in-memory ForwardAuth snapshot from the
+// current actor set. Called right after every actor-map regeneration so the
+// sub-millisecond auth endpoint and the exported Nginx map never disagree.
+// Callers must NOT hold e.mu (this takes it).
+func (e *Engine) refreshEnforcement(actors []model.Actor) {
+	ipMap := make(map[string]enforceEntry, len(actors))
+	actorMap := make(map[string]enforceEntry, len(actors))
+	for _, a := range actors {
+		action := actionFor(a)
+		if action != ActionBlock && action != ActionHoneypot {
+			continue // allow-by-absence: observe/unseen actors need no entry
+		}
+		en := enforceEntry{Action: action, ActorKey: a.Key}
+		actorMap[a.Key] = en
+		for _, ip := range a.IPs {
+			ipMap[ip] = en
+		}
+	}
+	e.mu.Lock()
+	e.ipActions = ipMap
+	e.actorActions = actorMap
+	e.mu.Unlock()
+}
+
+// PrimeEnforcement loads the persisted actor set once at startup so the
+// ForwardAuth endpoint enforces immediately after a restart — before any
+// new detection arrives (the exported map behaves the same way on reload).
+func (e *Engine) PrimeEnforcement() {
+	if e.store == nil {
+		return
+	}
+	if actors, err := e.store.ListActors(); err == nil {
+		e.refreshEnforcement(actors)
+	}
+}
+
+// ForwardAuthAction resolves the enforcement verdict for a reverse-proxy
+// authentication subrequest (Traefik ForwardAuth / Nginx auth_request /
+// Envoy ext_authz contract). It is the hot path: pure in-memory map lookups
+// behind one mutex, zero SQLite, no allocations on the allow path.
+//
+// actorKey (the X-MirageGate-Actor mesh header) wins over the source IP, so
+// service-mesh propagation survives NAT/proxy chains. Returns the action
+// ("allow" | "block" | "honeypot") and the matched actor key ("" on allow).
+func (e *Engine) ForwardAuthAction(ip, actorKey string) (string, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if actorKey != "" {
+		if en, ok := e.actorActions[actorKey]; ok {
+			return en.Action, en.ActorKey
+		}
+	}
+	if ip != "" {
+		if en, ok := e.ipActions[ip]; ok {
+			return en.Action, en.ActorKey
+		}
+	}
+	return ActionAllow, ""
 }
 
 // statusFor maps the mode onto the actor status persisted in the store.
@@ -299,6 +388,12 @@ func (e *Engine) Handle(d model.Detection) {
 		}
 	}
 	e.mu.Unlock()
+
+	// Keep the ForwardAuth snapshot in lockstep with the exported map
+	// (refreshEnforcement takes e.mu itself — must run outside the lock).
+	if err == nil {
+		e.refreshEnforcement(actors)
+	}
 
 	e.logf("reactor: actor %s… mode=%s status=%s score=%d%s",
 		trunc(d.ActorKey, 12), mode, status, d.Score, suppressedSuffix(d))

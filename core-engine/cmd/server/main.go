@@ -34,7 +34,7 @@ import (
 )
 
 // Version is the core engine release (CEF product version in SIEM events).
-const Version = "1.3.0"
+const Version = "1.4.0"
 
 type config struct {
 	Port        string
@@ -48,6 +48,9 @@ type config struct {
 	WebhookURL  string
 	WebhookSec  string
 	CanaryToken string
+	// HoneypotAuthStatus is the ForwardAuth divert status for honeypot
+	// verdicts (v1.4.0): 200 (default) or 418.
+	HoneypotAuthStatus int
 }
 
 func loadConfig() config {
@@ -62,6 +65,11 @@ func loadConfig() config {
 		WebhookURL:  envStr("WEBHOOK_URL", ""),
 		WebhookSec:  envStr("WEBHOOK_SECRET", ""),
 		CanaryToken: envStr("CANARY_TOKEN", ""),
+	}
+	// ForwardAuth honeypot divert status (v1.4.0): 200 or 418 only.
+	cfg.HoneypotAuthStatus = 200
+	if s := envInt("FORWARD_AUTH_HONEYPOT_STATUS", 200); s == 418 {
+		cfg.HoneypotAuthStatus = 418
 	}
 	// LOG_PATHS is a comma-separated list of dirs/files; LOG_DIR is the
 	// conventional single directory (used by docker-compose).
@@ -126,6 +134,10 @@ func main() {
 	engine := reactor.NewEngine(cfg.ReactorMode, st,
 		filepath.Join(cfg.ExportDir, "miragegate_actors.map"),
 		cfg.WebhookURL, cfg.WebhookSec, logger.Printf)
+	// v1.4.0: prime the in-memory ForwardAuth enforcement snapshot from the
+	// persisted actor set so proxy subrequests are enforced from the first
+	// request after a restart (no wait for the next detection).
+	engine.PrimeEnforcement()
 
 	// Honeypot routing → SIEM event (detections, policy re-evaluations and
 	// manual overrides all flow through the reactor's status listener).
@@ -194,15 +206,16 @@ func main() {
 	go watcher.Run(ctx)
 
 	srv := &api.Server{
-		Corr:        corr,
-		Store:       st,
-		Engine:      engine,
-		Auth:        authMgr,
-		Forwarder:   fwd,
-		Notifier:    ntf,
-		ExportDir:   cfg.ExportDir,
-		CanaryToken: cfg.CanaryToken,
-		WebFS:       web.FS(),
+		Corr:               corr,
+		Store:              st,
+		Engine:             engine,
+		Auth:               authMgr,
+		Forwarder:          fwd,
+		Notifier:           ntf,
+		ExportDir:          cfg.ExportDir,
+		CanaryToken:        cfg.CanaryToken,
+		WebFS:              web.FS(),
+		HoneypotAuthStatus: cfg.HoneypotAuthStatus,
 	}
 	httpServer := &http.Server{
 		Addr:              ":" + cfg.Port,

@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "miragegate.fullname" . }}-config
+  labels:
+    {{- include "miragegate.labels" . | nindent 4 }}
+data:
+  # ── core engine (non-secret configuration) ──────────────────────────────
+  CORE_PORT: {{ .Values.core.port | quote }}
+  STORE_DRIVER: {{ .Values.core.storeDriver | quote }}
+  SQLITE_PATH: "/data/miragegate.db"
+  LOG_DIR: "/logs"
+  LOG_FORMAT: {{ .Values.core.config.logFormat | quote }}
+  INGEST_FROM_START: {{ .Values.core.config.ingestFromStart | quote }}
+  EXPORT_DIR: "/exports"
+  DETECTION_THRESHOLD: {{ .Values.core.config.detectionThreshold | quote }}
+  WINDOW_MINUTES: {{ .Values.core.config.windowMinutes | quote }}
+  REACTOR_MODE: {{ .Values.core.config.reactorMode | quote }}
+  FORWARD_AUTH_HONEYPOT_STATUS: {{ .Values.core.config.forwardAuthHoneypotStatus | quote }}
+  WEBHOOK_URL: {{ .Values.core.webhook.url | quote }}
+  {{- if .Values.core.cloudflare.enabled }}
+  CF_ACCOUNT_ID: {{ .Values.core.cloudflare.accountId | quote }}
+  CF_LIST_ID: {{ .Values.core.cloudflare.listId | quote }}
+  {{- end }}
+  ADMIN_USER: {{ .Values.secrets.adminUser | quote }}
+  # ── honeypot decoy surface ───────────────────────────────────────────────
+  CORE_URL: {{ include "miragegate.coreUrl" . | quote }}
+  CORE_CALLBACK_URL: {{ printf "%s/api/v1/honeypot-events" (include "miragegate.coreUrl" .) | quote }}
+  SESSION_TTL_SECONDS: {{ .Values.honeypot.config.sessionTtlSeconds | quote }}
+  HONOR_FORWARDED_HEADERS: {{ .Values.honeypot.config.honorForwardedHeaders | quote }}

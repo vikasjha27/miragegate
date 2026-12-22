@@ -39,6 +39,11 @@ type Server struct {
 	ExportDir   string
 	CanaryToken string
 	WebFS       fs.FS
+
+	// HoneypotAuthStatus is the HTTP status the ForwardAuth endpoint returns
+	// for honeypot verdicts: 200 (default) or 418 (v1.4.0,
+	// FORWARD_AUTH_HONEYPOT_STATUS). Anything else falls back to 200.
+	HoneypotAuthStatus int
 }
 
 // pageData is the render context for full pages (navbar active state).
@@ -92,9 +97,14 @@ func (s *Server) Routes() chi.Router {
 	r.Route("/api/v1", func(r chi.Router) {
 		// Open: JSON login (rate limited) + honeypot telemetry callback
 		// (the handler authenticates X-Mirage-Secret itself; never
-		// session-authenticated so the honeypot container needs no login).
+		// session-authenticated so the honeypot container needs no login)
+		// + the v1.4.0 reverse-proxy ForwardAuth subrequest endpoint
+		// (same X-Mirage-Secret; called by Traefik/Nginx/Envoy per request).
 		r.Post("/auth/login", s.v1AuthLogin)
 		r.Post("/honeypot-events", s.v1HoneypotEvents)
+		// r.Handle (no method prefix) matches ANY verb — ForwardAuth
+		// subrequests mirror the method of the request being authenticated.
+		r.Handle("/forward-auth", http.HandlerFunc(s.v1ForwardAuth))
 
 		// Everything else requires a session or a Bearer API key.
 		r.Group(func(r chi.Router) {
@@ -112,6 +122,7 @@ func (s *Server) Routes() chi.Router {
 			r.Post("/settings/test-notification", s.v1TestNotification)
 			r.Post("/settings/prune", s.v1PruneEvents)
 			r.Get("/export/stix/{actor_id}", s.v1ExportSTIX)
+			r.Get("/feeds/stix", s.v1FeedSTIX) // v1.4.0 live TIP feed (Bearer)
 
 			// Red-team suppression (v1.3.0).
 			r.Get("/suppression", s.v1ListSuppression)

@@ -1,0 +1,27 @@
+apiVersion: v2
+name: miragegate
+description: |
+  MirageGate — passive reverse-proxy log correlation, cross-IP actor
+  fingerprinting, behavioral scoring, and a high-interaction honeypot for
+  catching autonomous AI red-team agents. Deploys the core engine and the
+  isolated decoy surface as two hardened workloads.
+type: application
+# Chart version — bump on chart changes (independent of appVersion).
+version: 0.1.0
+# Core-engine release this chart ships (see core-engine/cmd/server Version).
+appVersion: "1.4.0"
+keywords:
+  - security
+  - honeypot
+  - soc
+  - siem
+  - threat-intelligence
+  - stix
+home: https://github.com/miragegate/miragegate
+sources:
+  - https://github.com/miragegate/miragegate
+annotations:
+  # Chart.yaml has no license field in the v2 schema; OCI metadata lives here.
+  artifacthub.io/license: Apache-2.0
+maintainers:
+  - name: MirageGate Maintainers

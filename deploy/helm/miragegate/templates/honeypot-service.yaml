@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "miragegate.fullname" . }}-honeypot
+  labels:
+    {{- include "miragegate.componentLabels" (dict "root" $ "component" "honeypot") | nindent 4 }}
+  {{- with .Values.honeypot.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.honeypot.service.type }}
+  selector:
+    {{- include "miragegate.componentLabels" (dict "root" $ "component" "honeypot") | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.honeypot.port }}
+      targetPort: http
+      protocol: TCP

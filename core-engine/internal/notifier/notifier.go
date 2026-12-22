@@ -297,7 +297,7 @@ func (n *Notifier) post(ctx context.Context, url string, payload []byte, headers
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "MirageGate-Notifier/1.3.0")
+	req.Header.Set("User-Agent", "MirageGate-Notifier/1.4.0")
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

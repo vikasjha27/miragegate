@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the CEF product version reported in event headers.
-const Version = "1.3.0"
+const Version = "1.4.0"
 
 // queueSize bounds the in-flight event queue.
 const queueSize = 1024

@@ -1,0 +1,112 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "miragegate.fullname" . }}-core
+  labels:
+    {{- include "miragegate.componentLabels" (dict "root" $ "component" "core") | nindent 4 }}
+spec:
+  replicas: {{ .Values.core.replicas }}
+  selector:
+    matchLabels:
+      {{- include "miragegate.componentLabels" (dict "root" $ "component" "core") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "miragegate.componentLabels" (dict "root" $ "component" "core") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "miragegate.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: core
+          image: {{ include "miragegate.coreImage" . }}
+          imagePullPolicy: {{ .Values.core.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.core.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "miragegate.fullname" . }}-config
+            - secretRef:
+                name: {{ include "miragegate.fullname" . }}-secrets
+          # distroless image has no shell — the binary self-checks.
+          livenessProbe:
+            exec:
+              command: ["/server", "-healthcheck"]
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            exec:
+              command: ["/server", "-healthcheck"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: data
+            - name: exports
+              mountPath: /exports
+              subPath: exports
+            - name: logs
+              mountPath: /logs
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.core.resources | nindent 12 }}
+      volumes:
+        {{- if .Values.persistence.enabled }}
+        # One PVC, two isolated subPaths: /data (SQLite WAL + hot cache) and
+        # /exports (append-only evidence bundles + actor map).
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "miragegate.fullname" .)) }}
+        - name: exports
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.existingClaim | default (printf "%s-data" (include "miragegate.fullname" .)) }}
+        {{- else }}
+        - name: data
+          emptyDir: {}
+        - name: exports
+          emptyDir: {}
+        {{- end }}
+        - name: logs
+          {{- if .Values.core.logs.existingClaim }}
+          persistentVolumeClaim:
+            claimName: {{ .Values.core.logs.existingClaim }}
+            readOnly: true
+          {{- else if .Values.core.logs.hostPath }}
+          hostPath:
+            path: {{ .Values.core.logs.hostPath }}
+            type: Directory
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

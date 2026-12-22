@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "miragegate.fullname" . }}-honeypot
+  labels:
+    {{- include "miragegate.componentLabels" (dict "root" $ "component" "honeypot") | nindent 4 }}
+spec:
+  replicas: {{ .Values.honeypot.replicas }}
+  selector:
+    matchLabels:
+      {{- include "miragegate.componentLabels" (dict "root" $ "component" "honeypot") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "miragegate.componentLabels" (dict "root" $ "component" "honeypot") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "miragegate.serviceAccountName" . }}
+      securityContext:
+        {{- /* honeypot image runs as uid 10001 (mirage) — override the core default */ -}}
+        {{- mergeOverwrite (deepCopy .Values.podSecurityContext) (dict "runAsUser" 10001 "runAsGroup" 10001) | toYaml | nindent 8 }}
+      containers:
+        - name: honeypot
+          image: {{ include "miragegate.honeypotImage" . }}
+          imagePullPolicy: {{ .Values.honeypot.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.honeypot.port }}
+          # Least privilege: the decoy surface sees ONLY the keys it needs —
+          # never the admin password, webhook secret or Cloudflare token.
+          env:
+            - name: CORE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-config
+                  key: CORE_URL
+            - name: CORE_CALLBACK_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-config
+                  key: CORE_CALLBACK_URL
+            - name: SESSION_TTL_SECONDS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-config
+                  key: SESSION_TTL_SECONDS
+            - name: HONOR_FORWARDED_HEADERS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-config
+                  key: HONOR_FORWARDED_HEADERS
+            - name: CANARY_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-secrets
+                  key: CANARY_TOKEN
+            - name: CANARY_CREDENTIAL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "miragegate.fullname" . }}-secrets
+                  key: CANARY_CREDENTIAL
+                  optional: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            {{- toYaml .Values.honeypot.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

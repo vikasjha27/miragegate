@@ -189,6 +189,17 @@ startup) come in two modes:
   Suppressed actors wear a 🔇 SUPPRESSED badge on the radar, detail header and
   forensic timeline.
 
+**ForwardAuth enforcement (v1.4.0).** Alongside the exported actor map, the
+reactor keeps an **in-memory enforcement snapshot** (IP-keyed + ActorKey-keyed
+verdict maps) rebuilt on every map regeneration and primed from the persisted
+actor set at startup. `ANY /api/v1/forward-auth` serves it to reverse-proxy
+auth subrequests (Traefik ForwardAuth / Nginx `auth_request` / Envoy
+ext_authz): `403` block, `200|418` honeypot divert, `200` allow — with
+`X-MirageGate-Action` + `X-MirageGate-Actor` verdict headers. The hot path is
+pure in-memory lookups behind one mutex: **zero SQLite locks, sub-millisecond,
+no proxy reloads** — verdicts apply on the very next request after a
+detection. Wiring: [docs/INTEGRATIONS.md](INTEGRATIONS.md).
+
 ## 7. Ingestion Pipeline
 
 `ingestor.Tailer` watches configured paths for JSON access logs (Nginx, Caddy, Envoy,
@@ -263,6 +274,8 @@ HTMX/browser requests get HTML fragments; `?format=json` (or
 | `/api/v1/settings/test-siem` | POST | **v1.2.0** Synthetic SIEM event → live per-sink success/error feedback |
 | `/api/v1/settings/test-notification` | POST | **v1.2.0** Synthetic alert → live per-channel feedback (bypasses cooldowns) |
 | `/api/v1/settings/prune` | POST | **v1.2.0** Manual event-retention prune (`{"days": n}`; bundles exempt) |
+| `/api/v1/forward-auth` | ANY | **v1.4.0** Sub-millisecond reverse-proxy auth subrequest (Traefik ForwardAuth / Nginx `auth_request` / Envoy ext_authz). `X-Mirage-Secret` auth; reads `X-Forwarded-For`/`X-Real-IP` + optional `X-MirageGate-Actor`; verdicts from the reactor's in-memory snapshot (zero SQLite): `403` block, `200`\|`418` honeypot divert (`FORWARD_AUTH_HONEYPOT_STATUS`), `200` allow — always with `X-MirageGate-Action` + `X-MirageGate-Actor` headers. Wired in docs/INTEGRATIONS.md |
+| `/api/v1/feeds/stix` | GET | **v1.4.0** Live aggregated STIX 2.1 bundle (Bearer API key): canary-confirmed actors from the last 24 h + deduplicated rotating-proxy IPs + user agents; deterministic uuidv5 SCO ids for stable TIP polling (MISP/OpenCTI/Sentinel) |
 | `/api/v1/suppression` | GET | **v1.3.0** Red-team suppression rules (header secrets masked) + live active status |
 | `/api/v1/suppression/rules` | POST | **v1.3.0** Mint a suppression window: `label`, `mode` (`mute_alerts`\|`bypass_all`), `cidr_list` and/or `header_secret` (scope mandatory), future `expires_at` |
 | `/api/v1/suppression/rules/{id}/toggle` | POST | **v1.3.0** Enable/disable one rule (`{"enabled": bool}`; empty body flips) |
@@ -342,6 +355,7 @@ miragegate/
 ├── .github/workflows/         # ci.yml (go/vet/gofmt/race/pytest/compose) · release.yml (multi-arch GHCR)
 ├── docker-compose.yml         # production (2 containers, hardened)
 ├── docker-compose.dev.yml     # standalone local dev stack (dev_sandbox mounts)
+├── deploy/helm/miragegate/    # v1.4.0 production chart (hardened core + isolated honeypot, NetworkPolicy, PVC)
 ├── .env.example               # every configuration variable
 ├── core-engine/               # Go 1.23+ core (chi, modernc sqlite, zero CGO)
 │   ├── cmd/server/main.go     # wiring, auth bootstrap, graceful shutdown, -healthcheck

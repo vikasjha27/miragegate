@@ -74,6 +74,9 @@ core through one authenticated callback. Full design: **[docs/ARCHITECTURE.md](d
 
 | Capability | | Notes |
 |---|:-:|---|
+| **Sub-millisecond ForwardAuth (v1.4.0)** | ✅ | `ANY /api/v1/forward-auth` for Traefik ForwardAuth / Nginx `auth_request` / Envoy ext_authz — in-memory verdicts (zero SQLite on the hot path), `403` block / `200|418` honeypot divert with `X-MirageGate-Action` + `X-MirageGate-Actor` headers, **no proxy reloads** |
+| **Live STIX 2.1 threat feed (v1.4.0)** | ✅ | `GET /api/v1/feeds/stix` (Bearer API key) — aggregated bundle of confirmed AI actors, rotating-proxy IPs and canary indicators from the last 24 h; deterministic uuidv5 SCO ids so MISP/OpenCTI/Sentinel polls dedupe cleanly |
+| **Production Helm chart (v1.4.0)** | ✅ | `deploy/helm/miragegate` — hardened core + isolated honeypot (readOnlyRootFilesystem, runAsNonRoot, drop ALL, default-deny NetworkPolicy), PVC-backed forensics, least-privilege honeypot env |
 | **Red-team alert suppression (v1.3.0)** | ✅ | Time-bound suppression windows for authorized drills: `mute_alerts` keeps full correlation/scoring/forensics but silences SIEM + alerts (🔇 SUPPRESSED badge on the radar), `bypass_all` skips correlation entirely; scope by CIDR **or** an `X-Mirage-RedTeam` header secret (rotating-proxy teams); quick 1h/4h/24h presets, one-click **End Suppression Now** |
 | **Anti-evasion stealth scoring (v1.3.0)** | ✅ | +15 `stealth_mismatch` for modern Chrome/Firefox UAs missing `Sec-Fetch-Mode`/`Accept-Language` (headless masquerade) or carrying `X-Redirector-Target` relay headers — catches ARTEX-style redirector chains |
 | **Polymorphic decoy secrets (v1.3.0)** | ✅ | Honeypot canaries are now realistic, high-entropy production secrets (AKIA keys, 32-hex trace ids, strong DB passwords, valid JWTs) with zero static prefixes — decoy-detection scanners find nothing to fingerprint |
@@ -225,6 +228,8 @@ Everything except `POST /api/v1/auth/login` and `POST /api/v1/honeypot-events`
 | `POST /api/v1/settings/test-siem` | Live SIEM delivery test (per-sink verdicts) |
 | `POST /api/v1/settings/test-notification` | Live alert delivery test (per-channel verdicts) |
 | `POST /api/v1/settings/prune` | Manual event-retention prune (`{"days": n}`; bundles exempt) |
+| `ANY /api/v1/forward-auth` | **v1.4.0** Reverse-proxy auth subrequest (Traefik/Nginx/Envoy), `X-Mirage-Secret` auth — `403` block · `200\|418` honeypot divert |
+| `GET /api/v1/feeds/stix` | **v1.4.0** Live aggregated STIX 2.1 threat feed (Bearer API key; 24 h confirmed-actor window) |
 | `GET /api/v1/suppression` | Red-team suppression rules + live active status (secrets masked) |
 | `POST /api/v1/suppression/rules` | Mint a suppression window (`mute_alerts`\|`bypass_all`, CIDR list and/or header secret, future `expires_at`) |
 | `POST /api/v1/suppression/rules/{id}/toggle` · `DELETE .../rules/{id}` | Enable/disable or delete a rule |
@@ -243,6 +248,7 @@ miragegate/
 ├── scripts/
 │   ├── simulate_artex.py   # synthetic ARTEX attack simulator (stdlib only)
 │   └── test_simulate_artex.py
+├── deploy/helm/miragegate/ # v1.4.0 production Helm chart (hardened core + isolated honeypot)
 ├── dev_sandbox/            # local logs / data / exports for the dev compose file
 ├── docs/                   # ARCHITECTURE · INTEGRATIONS · HONEYPOT_PLAYBOOK
 ├── docker-compose.yml      # production (hardened: read-only, cap_drop ALL)

@@ -1,0 +1,41 @@
+MirageGate {{ .Chart.AppVersion }} deployed as "{{ .Release.Name }}".
+
+Workloads:
+  • {{ include "miragegate.fullname" . }}-core      (port {{ .Values.core.port }})
+  • {{ include "miragegate.fullname" . }}-honeypot  (port {{ .Values.honeypot.port }}, isolated)
+
+1. Port-forward the dashboard:
+
+{{- if eq .Values.core.service.type "ClusterIP" }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "miragegate.fullname" . }}-core {{ .Values.core.port }}:{{ .Values.core.port }}
+  open http://localhost:{{ .Values.core.port }}
+{{- end }}
+
+2. Admin login:
+{{- if .Values.secrets.adminPassword }}
+  user: {{ .Values.secrets.adminUser }}  (password from your values file)
+{{- else }}
+  user: {{ .Values.secrets.adminUser }}
+  A random password was generated on first boot — retrieve it ONCE:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "miragegate.fullname" . }}-core | grep BOOTSTRAP
+{{- end }}
+
+3. Reverse-proxy ForwardAuth (v1.4.0) — point your proxy at:
+
+  ANY http://{{ include "miragegate.fullname" . }}-core:{{ .Values.core.port }}/api/v1/forward-auth
+  Header: X-Mirage-Secret: <secrets.canaryToken>
+
+  Traefik / Nginx auth_request / Envoy ext_authz wiring:
+  https://github.com/miragegate/miragegate/blob/main/docs/INTEGRATIONS.md
+
+4. Live STIX 2.1 threat feed (Bearer API key — mint one in Settings → API keys):
+
+  GET http://{{ include "miragegate.fullname" . }}-core:{{ .Values.core.port }}/api/v1/feeds/stix
+
+{{- if not .Values.secrets.canaryToken }}
+
+⚠ WARNING: secrets.canaryToken was left empty — a random token was generated
+  for this release. Every Helm upgrade generates a NEW random token, which
+  will desync the core ↔ honeypot secret and your reverse proxies. Set
+  secrets.canaryToken explicitly in values for any persistent deployment.
+{{- end }}

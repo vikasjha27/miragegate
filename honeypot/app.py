@@ -47,7 +47,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 # ── configuration ─────────────────────────────────────────────────────────
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 _default_core = os.environ.get("CORE_URL", "http://miragegate-core:8080").rstrip("/")
 CORE_CALLBACK_URL = os.environ.get(
