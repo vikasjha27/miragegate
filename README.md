@@ -242,6 +242,7 @@ Everything except `POST /api/v1/auth/login` and `POST /api/v1/honeypot-events`
 
 ```
 miragegate/
+├── CHANGELOG.md            # release notes (Keep a Changelog format)
 ├── core-engine/            # Go 1.23+ engine (chi, modernc sqlite WAL, zero CGO)
 │   └── internal/           #   store · ingestor · correlator · reactor · stix · api · web
 ├── honeypot/               # Python 3.12 + FastAPI isolated decoy surface
